@@ -269,3 +269,162 @@ export function buildEmailReminderHref(appointment: Appointment, studioName: str
   const body = `Hi ${appointment.clientName},\n\nThis is a reminder for your upcoming appointment:\n\nService: ${appointment.serviceName}\nProvider: ${appointment.providerName}\nDate: ${formatDisplayDate(appointment.dateStr)}\nTime: ${formatTime12h(appointment.startTime)}\nPrice: ${formatCurrency(appointment.finalPriceCents)}\n\nWe look forward to seeing you!\n${studioName}`;
   return `mailto:${encodeURIComponent(appointment.clientEmail || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
+
+export function buildWaitlistSmsHref(params: {
+  clientName: string;
+  clientPhone: string;
+  serviceName: string;
+  dateStr: string;
+  studioName: string;
+}): string {
+  const phone = (params.clientPhone || '').replace(/[^\d+]/g, '');
+  const body = `Hi ${params.clientName}! Good news — an opening just appeared at ${params.studioName} on ${formatShortDate(params.dateStr)} for ${params.serviceName}. Reply or open VelaBook to grab it!`;
+  return `sms:${phone}?body=${encodeURIComponent(body)}`;
+}
+
+export function buildVenmoPayUrl(handle: string, amountCents: number, note: string): string {
+  const clean = handle.trim().replace(/^@/, '');
+  const amt = (Math.max(0, amountCents) / 100).toFixed(2);
+  return `https://venmo.com/${encodeURIComponent(clean)}?txn=pay&amount=${amt}&note=${encodeURIComponent(note)}`;
+}
+
+export function buildCashAppPayUrl(cashtag: string, amountCents: number): string {
+  const clean = cashtag.trim().replace(/^\$/, '');
+  const amt = (Math.max(0, amountCents) / 100).toFixed(2);
+  return `https://cash.app/$${encodeURIComponent(clean)}/${amt}`;
+}
+
+function escapeCsvCell(value: string | number): string {
+  const s = String(value ?? '');
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function generateGiftCardCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const seg = (len: number) =>
+    Array.from({ length: len }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  return `VELA-${seg(4)}-${seg(4)}`;
+}
+
+export function downloadRevenueCsv(
+  rows: {
+    date: string;
+    type: string;
+    client: string;
+    description: string;
+    stylist: string;
+    paymentMethod: string;
+    subtotalCents: number;
+    discountCents: number;
+    giftCardAppliedCents?: number;
+    packageRedeemedTitle?: string;
+    tipCents: number;
+    totalCents: number;
+    status: string;
+  }[],
+  filename = 'velabook-revenue-report.csv'
+): void {
+  const header = [
+    'Date',
+    'Type',
+    'Client',
+    'Service / Items',
+    'Stylist',
+    'Payment Method',
+    'Subtotal',
+    'Discount',
+    'Gift Card Applied',
+    'Package Used',
+    'Tip',
+    'Total Collected',
+    'Status',
+  ];
+  const lines = [
+    header.join(','),
+    ...rows.map((r) =>
+      [
+        r.date,
+        r.type,
+        r.client,
+        r.description,
+        r.stylist,
+        r.paymentMethod,
+        (r.subtotalCents / 100).toFixed(2),
+        (r.discountCents / 100).toFixed(2),
+        ((r.giftCardAppliedCents || 0) / 100).toFixed(2),
+        r.packageRedeemedTitle || '',
+        (r.tipCents / 100).toFixed(2),
+        (r.totalCents / 100).toFixed(2),
+        r.status,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    ),
+  ];
+
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function downloadPayoutsCsv(
+  rows: {
+    stylist: string;
+    visits: number;
+    serviceCents: number;
+    commissionRate: number;
+    commissionPayoutCents: number;
+    tipCents: number;
+    totalPayoutCents: number;
+    studioNetCents: number;
+  }[],
+  filename = 'velabook-stylist-payouts.csv'
+): void {
+  const header = [
+    'Stylist',
+    'Completed Visits',
+    'Service Revenue',
+    'Commission %',
+    'Service Commission Payout',
+    'Tips (100% Stylist)',
+    'Total Stylist Payout',
+    'Studio Net Retained',
+  ];
+  const lines = [
+    header.join(','),
+    ...rows.map((r) =>
+      [
+        r.stylist,
+        r.visits,
+        (r.serviceCents / 100).toFixed(2),
+        `${r.commissionRate}%`,
+        (r.commissionPayoutCents / 100).toFixed(2),
+        (r.tipCents / 100).toFixed(2),
+        (r.totalPayoutCents / 100).toFixed(2),
+        (r.studioNetCents / 100).toFixed(2),
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    ),
+  ];
+
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+

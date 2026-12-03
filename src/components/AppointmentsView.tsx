@@ -5,12 +5,13 @@ import {
   CheckCircle2,
   Clock,
   MoreHorizontal,
+  Receipt,
   RefreshCw,
   X,
   XCircle,
 } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
-import { Appointment } from '../types/studio';
+import { Appointment, PAYMENT_METHOD_LABELS } from '../types/studio';
 import { cancelAppointment, rescheduleAppointment } from '../services/studioData';
 import {
   computeAvailableSlots,
@@ -21,6 +22,7 @@ import {
   getUpcomingDates,
   toDateStr,
 } from '../utils/scheduling';
+import { ReceiptModal } from './ReceiptModal';
 
 interface AppointmentsViewProps {
   onBookNew: () => void;
@@ -48,6 +50,7 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ onBookNew })
   const [newStartTime, setNewStartTime] = useState<string>('');
   const [rescheduleNotes, setRescheduleNotes] = useState<string>('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [receiptApt, setReceiptApt] = useState<Appointment | null>(null);
 
   const todayStr = toDateStr(new Date());
   const dates = useMemo(() => getUpcomingDates(14), []);
@@ -101,8 +104,13 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ onBookNew })
       });
       showToast('Appointment rescheduled successfully.', 'success');
       setRescheduleTarget(null);
-    } catch {
-      showToast('Unable to reschedule right now.', 'error');
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SLOT_TAKEN') {
+        showToast('Someone just claimed that time slot — please choose another.', 'error');
+        setNewStartTime('');
+      } else {
+        showToast('Unable to reschedule right now.', 'error');
+      }
     } finally {
       setBusyId(null);
     }
@@ -301,6 +309,14 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ onBookNew })
                             · {apt.pointsRedeemed} pts redeemed
                           </span>
                         )}
+                        {apt.status === 'completed' && apt.paymentMethod && apt.paymentMethod !== 'unpaid' && (
+                          <span className="text-stone-500 font-normal">
+                            · Paid via {PAYMENT_METHOD_LABELS[apt.paymentMethod]}
+                            {(apt.tipCents || 0) > 0
+                              ? ` (+${formatCurrency(apt.tipCents || 0)} tip)`
+                              : ''}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -339,6 +355,17 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ onBookNew })
 
                       {openMenuId === apt.id && (
                         <div className="absolute right-0 bottom-12 z-20 w-52 bg-white border border-stone-200 rounded-xl shadow-lg py-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReceiptApt(apt);
+                              setOpenMenuId(null);
+                            }}
+                            className="w-full px-3.5 py-2.5 text-left text-sm text-stone-800 hover:bg-stone-50 flex items-center gap-2"
+                          >
+                            <Receipt className="w-4 h-4 text-stone-500" />
+                            View Receipt &amp; Pay
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -476,6 +503,13 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({ onBookNew })
           </div>
         </div>
       )}
+
+      <ReceiptModal
+        appointment={receiptApt}
+        businessConfig={businessConfig}
+        onClose={() => setReceiptApt(null)}
+        onToast={showToast}
+      />
     </div>
   );
 };

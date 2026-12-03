@@ -2,7 +2,7 @@
   "entities": {
     "BusinessConfig": {
       "title": "BusinessConfig",
-      "description": "Public storefront profile, operating hours, providers, buffer time, and booking policies for the studio.",
+      "description": "Public storefront profile, operating hours, providers, buffer time, payment handles, and booking policies for the studio.",
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
@@ -24,6 +24,7 @@
         "cancellationPolicy": { "type": "string", "maxLength": 300 },
         "loyaltyPointsPerDollar": { "type": "number" },
         "heroImageUrl": { "type": "string", "maxLength": 300 },
+        "paymentLinks": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -180,7 +181,7 @@
     },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private client profile, loyalty points, and owner CRM formula notes.",
+      "description": "Private client profile, intake consent form, loyalty points, and owner CRM formula notes.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -188,6 +189,7 @@
         "email": { "type": "string", "maxLength": 120 },
         "phone": { "type": "string", "maxLength": 30 },
         "notes": { "type": "string", "maxLength": 600 },
+        "intakeForm": { "type": "object" },
         "loyaltyPoints": { "type": "number" },
         "visitCount": { "type": "number" },
         "totalSpentCents": { "type": "number" },
@@ -207,7 +209,7 @@
     },
     "Appointment": {
       "title": "Appointment",
-      "description": "Client single or multi-service combo appointment or class reservation with loyalty redemption.",
+      "description": "Client single or multi-service combo appointment, checkout payment/tip record, and recurring metadata.",
       "type": "object",
       "properties": {
         "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -225,8 +227,21 @@
         "priceCents": { "type": "number" },
         "discountCents": { "type": "number" },
         "pointsRedeemed": { "type": "number" },
+        "pointsRefunded": { "type": "boolean" },
         "promoCode": { "type": "string", "maxLength": 24 },
         "finalPriceCents": { "type": "number" },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "card", "venmo", "zelle", "cashapp", "check", "package", "giftcard", "unpaid"],
+          "maxLength": 20
+        },
+        "tipCents": { "type": "number" },
+        "packageRedeemedId": { "type": "string", "maxLength": 128 },
+        "packageRedeemedTitle": { "type": "string", "maxLength": 120 },
+        "giftCardCode": { "type": "string", "maxLength": 32 },
+        "giftCardAppliedCents": { "type": "number" },
+        "slotLockId": { "type": "string", "maxLength": 128 },
+        "recurringGroupId": { "type": "string", "maxLength": 64 },
         "status": {
           "type": "string",
           "enum": ["pending", "accepted", "completed", "cancelled"],
@@ -280,6 +295,69 @@
         "updatedAt"
       ]
     },
+    "SlotLock": {
+      "title": "SlotLock",
+      "description": "Deterministic concurrency lock per provider/date/startTime preventing simultaneous double-bookings.",
+      "type": "object",
+      "properties": {
+        "appointmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "providerName": { "type": "string", "maxLength": 80 },
+        "dateStr": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "startTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$", "maxLength": 5 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appointmentId",
+        "clientId",
+        "providerName",
+        "dateStr",
+        "startTime",
+        "active",
+        "updatedAt"
+      ]
+    },
+    "WaitlistEntry": {
+      "title": "WaitlistEntry",
+      "description": "Client request to be notified when an opening appears on a fully booked day.",
+      "type": "object",
+      "properties": {
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "clientEmail": { "type": "string", "maxLength": 120 },
+        "clientPhone": { "type": "string", "maxLength": 30 },
+        "serviceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "providerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dateStr": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "preferredWindow": {
+          "type": "string",
+          "enum": ["any", "morning", "afternoon", "evening"],
+          "maxLength": 20
+        },
+        "notes": { "type": "string", "maxLength": 300 },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "notified", "booked", "dismissed"],
+          "maxLength": 20
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clientId",
+        "clientName",
+        "serviceId",
+        "serviceName",
+        "providerName",
+        "dateStr",
+        "preferredWindow",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "ProductOrder": {
       "title": "ProductOrder",
       "description": "Client retail product order for studio pickup or local delivery.",
@@ -313,7 +391,7 @@
     },
     "Notification": {
       "title": "Notification",
-      "description": "Appointment reminder, confirmation, or studio activity alert.",
+      "description": "Appointment reminder, waitlist opening alert, confirmation, or studio activity alert.",
       "type": "object",
       "properties": {
         "recipientId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -333,7 +411,7 @@
     },
     "Review": {
       "title": "Review",
-      "description": "Verified client rating and feedback for the studio.",
+      "description": "Verified client rating, feedback, moderation visibility, and optional owner reply.",
       "type": "object",
       "properties": {
         "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -342,6 +420,8 @@
         "rating": { "type": "number" },
         "comment": { "type": "string", "minLength": 1, "maxLength": 500 },
         "visible": { "type": "boolean" },
+        "ownerReply": { "type": "string", "maxLength": 500 },
+        "ownerRepliedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["clientId", "clientName", "serviceName", "rating", "comment", "visible", "createdAt"]
@@ -360,12 +440,133 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dateStr", "startTime", "durationMinutes", "active", "createdAt"]
+    },
+    "ServicePackage": {
+      "title": "ServicePackage",
+      "description": "Prepaid multi-visit service bundle offered on the studio storefront.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "totalSessions": { "type": "number" },
+        "priceCents": { "type": "number" },
+        "savingsNote": { "type": "string", "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "serviceName", "totalSessions", "priceCents", "active", "createdAt", "updatedAt"]
+    },
+    "ClientPackage": {
+      "title": "ClientPackage",
+      "description": "Purchased or studio-issued prepaid session balance for a specific client.",
+      "type": "object",
+      "properties": {
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "clientEmail": { "type": "string", "maxLength": 120 },
+        "packageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "packageTitle": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "totalSessions": { "type": "number" },
+        "remainingSessions": { "type": "number" },
+        "priceCents": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "active", "exhausted", "cancelled"], "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clientId",
+        "clientName",
+        "packageId",
+        "packageTitle",
+        "serviceName",
+        "totalSessions",
+        "remainingSessions",
+        "priceCents",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GiftCard": {
+      "title": "GiftCard",
+      "description": "Digital gift certificate with unique redemption code and remaining balance.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 6, "maxLength": 24, "pattern": "^[A-Z0-9-]+$" },
+        "purchaserUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "purchaserName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "recipientEmail": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 300 },
+        "initialBalanceCents": { "type": "number" },
+        "balanceCents": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "active", "redeemed", "cancelled"], "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "purchaserUid",
+        "purchaserName",
+        "recipientName",
+        "initialBalanceCents",
+        "balanceCents",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FormulaLog": {
+      "title": "FormulaLog",
+      "description": "Private stylist color, chemical, or treatment formulation history log per visit.",
+      "type": "object",
+      "properties": {
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "appointmentId": { "type": "string", "maxLength": 128 },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "stylistName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dateStr": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "formulaText": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "processingNotes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clientId",
+        "clientName",
+        "serviceName",
+        "stylistName",
+        "dateStr",
+        "formulaText",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommissionConfig": {
+      "title": "CommissionConfig",
+      "description": "Private owner-only stylist commission split percentages for payout reporting.",
+      "type": "object",
+      "properties": {
+        "defaultRate": { "type": "number" },
+        "rates": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultRate", "rates", "updatedAt"]
     }
   },
   "firestore": {
     "/businessConfig/{configId}": {
       "schema": { "$ref": "#/entities/BusinessConfig" },
       "description": "Public studio configuration document (main)."
+    },
+    "/businessPrivate/{docId}": {
+      "schema": { "$ref": "#/entities/CommissionConfig" },
+      "description": "Private owner-only studio configuration such as stylist commission rates."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
@@ -387,17 +588,41 @@
       "schema": { "$ref": "#/entities/Deal" },
       "description": "Active daily deals and discount promo codes."
     },
+    "/servicePackages/{packageId}": {
+      "schema": { "$ref": "#/entities/ServicePackage" },
+      "description": "Prepaid multi-visit service packages catalog."
+    },
+    "/clientPackages/{clientPackageId}": {
+      "schema": { "$ref": "#/entities/ClientPackage" },
+      "description": "Client prepaid package purchases and remaining session balances."
+    },
+    "/giftCards/{giftCardId}": {
+      "schema": { "$ref": "#/entities/GiftCard" },
+      "description": "Digital gift certificates with balance tracking and redemption codes."
+    },
+    "/formulaLogs/{logId}": {
+      "schema": { "$ref": "#/entities/FormulaLog" },
+      "description": "Private timestamped hair color and treatment formula logs."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private client profile and CRM records."
+      "description": "Private client profile, intake consent form, and CRM records."
     },
     "/appointments/{appointmentId}": {
       "schema": { "$ref": "#/entities/Appointment" },
-      "description": "Client single or combo appointments and class bookings."
+      "description": "Client single or combo appointments, checkout payment/tips, and class bookings."
     },
     "/bookedSlots/{slotId}": {
       "schema": { "$ref": "#/entities/BookedSlot" },
       "description": "PII-free active schedule slots per provider for availability checking."
+    },
+    "/slotLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/SlotLock" },
+      "description": "Deterministic transaction lock preventing concurrent double-booking of the exact same start slot."
+    },
+    "/waitlist/{waitlistId}": {
+      "schema": { "$ref": "#/entities/WaitlistEntry" },
+      "description": "Client waitlist requests for fully booked days."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/ProductOrder" },
@@ -409,7 +634,7 @@
     },
     "/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/Review" },
-      "description": "Client ratings and reviews."
+      "description": "Client ratings, reviews, and studio replies."
     },
     "/blockedTimes/{blockId}": {
       "schema": { "$ref": "#/entities/BlockedTime" },

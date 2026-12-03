@@ -10,7 +10,12 @@ import {
   BookedSlot,
   BusinessConfig,
   CartItem,
+  ClientPackage,
+  CommissionConfig,
+  FormulaLog,
+  GiftCard,
   ProductOrder,
+  ServicePackage,
   StudioClass,
   StudioDeal,
   StudioNotification,
@@ -18,6 +23,7 @@ import {
   StudioReview,
   StudioService,
   UserProfile,
+  WaitlistEntry,
 } from '../types/studio';
 import {
   DEFAULT_BUSINESS_CONFIG,
@@ -42,11 +48,17 @@ interface StudioContextValue {
   classes: StudioClass[];
   products: StudioProduct[];
   deals: StudioDeal[];
+  servicePackages: ServicePackage[];
   reviews: StudioReview[];
   bookedSlots: BookedSlot[];
   blockedTimes: BlockedTime[];
   appointments: Appointment[];
+  waitlist: WaitlistEntry[];
   orders: ProductOrder[];
+  clientPackages: ClientPackage[];
+  giftCards: GiftCard[];
+  formulaLogs: FormulaLog[];
+  commissionConfig: CommissionConfig;
   notifications: StudioNotification[];
   userProfile: UserProfile | null;
   clients: UserProfile[];
@@ -80,12 +92,21 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [classes, setClasses] = useState<StudioClass[]>([]);
   const [products, setProducts] = useState<StudioProduct[]>([]);
   const [deals, setDeals] = useState<StudioDeal[]>([]);
+  const [servicePackages, setServicePackages] = useState<ServicePackage[]>([]);
   const [reviews, setReviews] = useState<StudioReview[]>([]);
   const [bookedSlots, setBookedSlots] = useState<BookedSlot[]>([]);
   const [blockedTimes, setBlockedTimes] = useState<BlockedTime[]>([]);
 
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [waitlist, setWaitlist] = useState<WaitlistEntry[]>([]);
   const [orders, setOrders] = useState<ProductOrder[]>([]);
+  const [clientPackages, setClientPackages] = useState<ClientPackage[]>([]);
+  const [giftCards, setGiftCards] = useState<GiftCard[]>([]);
+  const [formulaLogs, setFormulaLogs] = useState<FormulaLog[]>([]);
+  const [commissionConfig, setCommissionConfig] = useState<CommissionConfig>({
+    defaultRate: 50,
+    rates: {},
+  });
   const [notifications, setNotifications] = useState<StudioNotification[]>([]);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [clients, setClients] = useState<UserProfile[]>([]);
@@ -115,7 +136,12 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setIsAdmin(false);
         setUserProfile(null);
         setAppointments([]);
+        setWaitlist([]);
         setOrders([]);
+        setClientPackages([]);
+        setGiftCards([]);
+        setFormulaLogs([]);
+        setCommissionConfig({ defaultRate: 50, rates: {} });
         setNotifications([]);
         setClients([]);
         setAdmins([]);
@@ -264,12 +290,26 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       (err) => handleFirestoreError(err, OperationType.LIST, 'blockedTimes')
     );
 
+    const packagesQuery = isAdmin
+      ? collection(db, 'servicePackages')
+      : query(collection(db, 'servicePackages'), where('active', '==', true));
+    const unsubPackages = onSnapshot(
+      packagesQuery,
+      (snap) => {
+        setServicePackages(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ServicePackage, 'id'>) }))
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'servicePackages')
+    );
+
     return () => {
       unsubConfig();
       unsubServices();
       unsubClasses();
       unsubProducts();
       unsubDeals();
+      unsubPackages();
       unsubReviews();
       unsubSlots();
       unsubBlocks();
@@ -365,8 +405,96 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
     );
 
+    const waitlistQuery = isAdmin
+      ? collection(db, 'waitlist')
+      : query(collection(db, 'waitlist'), where('clientId', '==', user.uid));
+    const unsubWaitlist = onSnapshot(
+      waitlistQuery,
+      (snap) => {
+        setWaitlist(
+          snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<WaitlistEntry, 'id'>) }))
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0))
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'waitlist')
+    );
+
+    const clientPackagesQuery = isAdmin
+      ? collection(db, 'clientPackages')
+      : query(collection(db, 'clientPackages'), where('clientId', '==', user.uid));
+    const unsubClientPackages = onSnapshot(
+      clientPackagesQuery,
+      (snap) => {
+        setClientPackages(
+          snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<ClientPackage, 'id'>) }))
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0))
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'clientPackages')
+    );
+
+    let unsubGiftCardsAdmin: (() => void) | undefined;
+    let unsubGiftCardsPurchased: (() => void) | undefined;
+    let unsubGiftCardsReceived: (() => void) | undefined;
+
+    if (isAdmin) {
+      unsubGiftCardsAdmin = onSnapshot(
+        collection(db, 'giftCards'),
+        (snap) => {
+          setGiftCards(
+            snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<GiftCard, 'id'>) }))
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0))
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'giftCards')
+      );
+    } else {
+      let purchasedList: GiftCard[] = [];
+      let receivedList: GiftCard[] = [];
+      const mergeCards = () => {
+        const map = new Map<string, GiftCard>();
+        for (const c of [...purchasedList, ...receivedList]) {
+          map.set(c.id, c);
+        }
+        setGiftCards(
+          Array.from(map.values()).sort(
+            (a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)
+          )
+        );
+      };
+      unsubGiftCardsPurchased = onSnapshot(
+        query(collection(db, 'giftCards'), where('purchaserUid', '==', user.uid)),
+        (snap) => {
+          purchasedList = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GiftCard, 'id'>) }));
+          mergeCards();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'giftCards')
+      );
+      if (user.email) {
+        unsubGiftCardsReceived = onSnapshot(
+          query(
+            collection(db, 'giftCards'),
+            where('recipientEmail', '==', user.email.toLowerCase())
+          ),
+          (snap) => {
+            receivedList = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<GiftCard, 'id'>),
+            }));
+            mergeCards();
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'giftCards')
+        );
+      }
+    }
+
     let unsubClients: (() => void) | undefined;
     let unsubAdmins: (() => void) | undefined;
+    let unsubFormulas: (() => void) | undefined;
+    let unsubCommissions: (() => void) | undefined;
 
     if (isAdmin) {
       unsubClients = onSnapshot(
@@ -386,15 +514,55 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'admins')
       );
+
+      unsubFormulas = onSnapshot(
+        collection(db, 'formulaLogs'),
+        (snap) => {
+          setFormulaLogs(
+            snap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<FormulaLog, 'id'>) }))
+              .sort(
+                (a, b) =>
+                  b.dateStr.localeCompare(a.dateStr) ||
+                  (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)
+              )
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'formulaLogs')
+      );
+
+      unsubCommissions = onSnapshot(
+        doc(db, 'businessPrivate', 'commissions'),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data() as CommissionConfig;
+            setCommissionConfig({
+              defaultRate: Number(d.defaultRate) ?? 50,
+              rates: d.rates || {},
+              updatedAt: d.updatedAt,
+            });
+          } else {
+            setCommissionConfig({ defaultRate: 50, rates: {} });
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, 'businessPrivate/commissions')
+      );
     }
 
     return () => {
       unsubProfile();
       unsubAppointments();
+      unsubWaitlist();
       unsubOrders();
+      unsubClientPackages();
+      unsubGiftCardsAdmin?.();
+      unsubGiftCardsPurchased?.();
+      unsubGiftCardsReceived?.();
       unsubNotifs();
       unsubClients?.();
       unsubAdmins?.();
+      unsubFormulas?.();
+      unsubCommissions?.();
     };
   }, [authReady, user, isAdmin]);
 
@@ -469,11 +637,17 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     classes,
     products,
     deals,
+    servicePackages,
     reviews,
     bookedSlots,
     blockedTimes,
     appointments,
+    waitlist,
     orders,
+    clientPackages,
+    giftCards,
+    formulaLogs,
+    commissionConfig,
     notifications,
     userProfile,
     clients,

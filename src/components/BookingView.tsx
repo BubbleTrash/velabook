@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
+  BellRing,
   Building2,
   CalendarCheck2,
   Car,
   Check,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Clock,
   Globe,
   MapPin,
@@ -26,8 +28,14 @@ import {
   MIN_REDEEMABLE_POINTS,
   StudioClass,
   StudioService,
+  WaitlistWindow,
 } from '../types/studio';
-import { bookClassReservation, bookServiceAppointment } from '../services/studioData';
+import {
+  bookClassReservation,
+  bookServiceAppointment,
+  joinWaitlist,
+  updateClientProfile,
+} from '../services/studioData';
 import {
   computeAvailableSlots,
   formatCurrency,
@@ -99,6 +107,18 @@ export const BookingView: React.FC<BookingViewProps> = ({
   const [clientPhone, setClientPhone] = useState<string>(userProfile?.phone || '');
   const [notes, setNotes] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Waitlist drawer state
+  const [showWaitlistForm, setShowWaitlistForm] = useState(false);
+  const [waitlistWindow, setWaitlistWindow] = useState<WaitlistWindow>('any');
+  const [waitlistNotes, setWaitlistNotes] = useState('');
+  const [joiningWaitlist, setJoiningWaitlist] = useState(false);
+
+  // Optional first-visit Intake & Consent capture
+  const [showIntakeSection, setShowIntakeSection] = useState(false);
+  const [intakeHairHistory, setIntakeHairHistory] = useState('');
+  const [intakeAllergies, setIntakeAllergies] = useState('');
+  const [intakeConsent, setIntakeConsent] = useState(false);
 
   // Class filters
   const [classLocationFilter, setClassLocationFilter] = useState<'all' | ClassLocationType>('all');
@@ -334,6 +354,27 @@ export const BookingView: React.FC<BookingViewProps> = ({
         notes,
         studioName: businessConfig.name,
       });
+
+      if (
+        !userProfile?.intakeForm?.consentAccepted &&
+        (intakeConsent || intakeHairHistory.trim() || intakeAllergies.trim())
+      ) {
+        await updateClientProfile({
+          uid: user.uid,
+          displayName: userProfile?.displayName || user.displayName || 'Valued Client',
+          phone: clientPhone || userProfile?.phone || '',
+          intakeForm: {
+            hairHistory: intakeHairHistory.trim(),
+            allergies: intakeAllergies.trim(),
+            preferences: userProfile?.intakeForm?.preferences || '',
+            consentAccepted: intakeConsent,
+            signedAtStr: intakeConsent ? toDateStr(new Date()) : '',
+          },
+        }).catch(() => {
+          // Non-blocking: booking already succeeded
+        });
+      }
+
       const label =
         selectedServices.length === 1
           ? selectedServices[0].name
@@ -343,11 +384,48 @@ export const BookingView: React.FC<BookingViewProps> = ({
       setNotes('');
       setRedeemEnabled(false);
       setPointsToRedeem(0);
+      setShowIntakeSection(false);
       onBookedSuccess();
-    } catch {
-      showToast('Could not complete booking. That slot may have just been taken.', 'error');
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SLOT_TAKEN') {
+        showToast('Someone just claimed that exact time slot — please pick another.', 'error');
+        setSelectedTime('');
+      } else {
+        showToast('Could not complete booking. Please try again.', 'error');
+      }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleJoinWaitlist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedServices.length === 0) return;
+    if (!user) {
+      await signInWithGoogle();
+      return;
+    }
+    setJoiningWaitlist(true);
+    try {
+      await joinWaitlist({
+        clientId: user.uid,
+        clientName: userProfile?.displayName || user.displayName || 'Valued Client',
+        clientEmail: user.email || '',
+        clientPhone: clientPhone || userProfile?.phone || '',
+        serviceId: selectedServices[0].id,
+        serviceName: selectedServices.map((s) => s.name).join(' + '),
+        providerName: activeProviderName,
+        dateStr: selectedDateStr,
+        preferredWindow: waitlistWindow,
+        notes: waitlistNotes,
+      });
+      showToast(`You're on the waitlist for ${formatDisplayDate(selectedDateStr)}!`, 'success');
+      setShowWaitlistForm(false);
+      setWaitlistNotes('');
+    } catch {
+      showToast('Could not join waitlist right now.', 'error');
+    } finally {
+      setJoiningWaitlist(false);
     }
   };
 
@@ -722,14 +800,24 @@ export const BookingView: React.FC<BookingViewProps> = ({
               </div>
 
               {totalOpenSlots === 0 ? (
-                <div className="py-8 text-center">
-                  <p className="text-sm font-medium text-stone-800">
-                    No available times for {formatDuration(totalDurationMinutes)} with{' '}
-                    {activeProviderName} on this date.
-                  </p>
-                  <p className="text-xs text-stone-500 mt-1">
-                    Try another day{studioProviders.length > 1 ? ' or another stylist' : ''} above.
-                  </p>
+                <div className="py-6 text-center space-y-3">
+                  <div>
+                    <p className="text-sm font-medium text-stone-800">
+                      No available times for {formatDuration(totalDurationMinutes)} with{' '}
+                      {activeProviderName} on this date.
+                    </p>
+                    <p className="text-xs text-stone-500 mt-1">
+                      Try another day{studioProviders.length > 1 ? ' or another stylist' : ''} above, or join the waitlist for cancellations.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowWaitlistForm((v) => !v)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 inline-flex items-center gap-1.5"
+                  >
+                    <BellRing className="w-3.5 h-3.5" />
+                    {showWaitlistForm ? 'Hide Waitlist Form' : 'Join Waitlist for This Date'}
+                  </button>
                 </div>
               ) : (
                 <div className="space-y-5">
@@ -766,7 +854,93 @@ export const BookingView: React.FC<BookingViewProps> = ({
                         </div>
                       )
                   )}
+                  <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-stone-500">Need a different time on this day?</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowWaitlistForm((v) => !v)}
+                      className="font-semibold text-[#D93848] hover:underline inline-flex items-center gap-1"
+                    >
+                      <BellRing className="w-3.5 h-3.5" />
+                      {showWaitlistForm ? 'Close waitlist' : 'Join waitlist'}
+                    </button>
+                  </div>
                 </div>
+              )}
+
+              {showWaitlistForm && selectedServices.length > 0 && (
+                <form
+                  onSubmit={(e) => void handleJoinWaitlist(e)}
+                  className="rounded-xl border border-stone-200 bg-[#FAF9F7] p-4 space-y-3 text-left"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold text-stone-900">
+                      Waitlist for {formatDisplayDate(selectedDateStr)}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowWaitlistForm(false)}
+                      className="text-stone-400 hover:text-stone-700"
+                      aria-label="Close waitlist form"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-stone-600 mb-1">
+                        Preferred Window
+                      </label>
+                      <select
+                        value={waitlistWindow}
+                        onChange={(e) => setWaitlistWindow(e.target.value as WaitlistWindow)}
+                        className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 bg-white text-xs text-stone-900"
+                      >
+                        <option value="any">Any time of day</option>
+                        <option value="morning">Morning (Before 12 PM)</option>
+                        <option value="afternoon">Afternoon (12 – 5 PM)</option>
+                        <option value="evening">Evening (After 5 PM)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-stone-600 mb-1">
+                        Mobile Phone (for opening alert)
+                      </label>
+                      <input
+                        type="tel"
+                        maxLength={30}
+                        placeholder="(555) 123-4567"
+                        value={clientPhone}
+                        onChange={(e) => setClientPhone(e.target.value)}
+                        className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 bg-white text-xs text-stone-900"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-stone-600 mb-1">
+                      Note (optional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={300}
+                      placeholder="Flexible after 2 PM, prefer quick trim..."
+                      value={waitlistNotes}
+                      onChange={(e) => setWaitlistNotes(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 bg-white text-xs text-stone-900"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={joiningWaitlist}
+                    className="w-full min-h-[44px] rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 disabled:opacity-50"
+                  >
+                    {joiningWaitlist
+                      ? 'Saving Request...'
+                      : user
+                        ? 'Notify Me If a Spot Opens'
+                        : 'Sign in with Google to Join Waitlist'}
+                  </button>
+                </form>
               )}
             </div>
           </div>
@@ -944,6 +1118,58 @@ export const BookingView: React.FC<BookingViewProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* First-Visit Digital Intake & Consent */}
+                {user && !userProfile?.intakeForm?.consentAccepted && (
+                  <div className="rounded-xl border border-stone-200 bg-[#FAF9F7] p-3.5 space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowIntakeSection((v) => !v)}
+                      className="w-full flex items-center justify-between text-left"
+                    >
+                      <span className="inline-flex items-center gap-2 text-xs font-semibold text-stone-900">
+                        <ClipboardCheck className="w-4 h-4 text-[#D93848]" />
+                        First-Visit Intake &amp; Consent (Optional)
+                      </span>
+                      {showIntakeSection ? (
+                        <ChevronUp className="w-4 h-4 text-stone-500" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-stone-500" />
+                      )}
+                    </button>
+                    {showIntakeSection && (
+                      <div className="space-y-2.5 pt-1">
+                        <input
+                          type="text"
+                          maxLength={500}
+                          placeholder="Recent hair/skin treatments (color, keratin, retinol)..."
+                          value={intakeHairHistory}
+                          onChange={(e) => setIntakeHairHistory(e.target.value)}
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-stone-200 bg-white text-xs text-stone-900"
+                        />
+                        <input
+                          type="text"
+                          maxLength={400}
+                          placeholder="Allergies or product sensitivities (latex, fragrance)..."
+                          value={intakeAllergies}
+                          onChange={(e) => setIntakeAllergies(e.target.value)}
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-stone-200 bg-white text-xs text-stone-900"
+                        />
+                        <label className="flex items-start gap-2 text-xs text-stone-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={intakeConsent}
+                            onChange={(e) => setIntakeConsent(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 accent-[#D93848]"
+                          />
+                          <span>
+                            I confirm this intake info is accurate and agree to {businessConfig.name}&apos;s studio service &amp; cancellation policy.
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between pt-2 border-t border-stone-100">
                   <span className="text-sm font-semibold text-stone-900">Estimated Total</span>

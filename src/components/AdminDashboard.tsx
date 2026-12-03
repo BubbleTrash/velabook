@@ -8,45 +8,68 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   Clock,
   Columns3,
+  CreditCard,
+  FlaskConical,
+  Gift,
+  History,
+  Layers,
   List,
   Mail,
   MessageSquare,
   Plus,
+  Receipt,
+  Repeat,
+  RotateCcw,
   Trash2,
   UserPlus,
   X,
   XCircle,
 } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
-import { Appointment, AppointmentStatus } from '../types/studio';
+import {
+  Appointment,
+  AppointmentStatus,
+  PAYMENT_METHOD_LABELS,
+  PaymentMethod,
+  WaitlistEntry,
+} from '../types/studio';
 import {
   createWalkInAppointment,
   deleteBlockedTime,
+  deleteFormulaLog,
+  deleteWaitlistEntry,
+  refundAppointmentPoints,
   saveBlockedTime,
+  saveFormulaLog,
   sendClientReminderNotification,
   updateAppointmentStatus,
   updateClientCrm,
+  updateWaitlistStatus,
 } from '../services/studioData';
 import {
   addDays,
   buildEmailReminderHref,
   buildSmsReminderHref,
+  buildWaitlistSmsHref,
   formatCurrency,
   formatDisplayDate,
   formatDuration,
   formatShortDate,
   formatTime12h,
   getStudioProviders,
-  minutesToTime,
   parseDateStr,
   timeToMinutes,
   toDateStr,
 } from '../utils/scheduling';
 import { AdminCatalogViews, AdminSettingsTab } from './AdminCatalogViews';
+import { AdminReportsAndReviews } from './AdminReportsAndReviews';
+import { PaymentQrPanel } from './PaymentQrPanel';
+import { ReceiptModal } from './ReceiptModal';
 
-type AdminTab = 'schedule' | 'services' | 'catalog' | 'clients' | 'settings';
+type AdminTab = 'schedule' | 'services' | 'catalog' | 'clients' | 'reports' | 'settings';
 type ScheduleViewMode = 'day' | 'week' | 'list';
 
 interface AdminDashboardProps {
@@ -115,9 +138,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
     businessConfig,
     services,
     appointments,
+    waitlist,
     orders,
     clients,
     blockedTimes,
+    clientPackages,
+    giftCards,
+    formulaLogs,
     showToast,
   } = useStudio();
 
@@ -131,6 +158,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
   );
 
   const [selectedApt, setSelectedApt] = useState<Appointment | null>(null);
+  const [checkoutTarget, setCheckoutTarget] = useState<Appointment | null>(null);
+  const [checkoutMethod, setCheckoutMethod] = useState<PaymentMethod>('cash');
+  const [checkoutTipDollars, setCheckoutTipDollars] = useState<string>('0');
+  const [checkoutPackageId, setCheckoutPackageId] = useState<string>('');
+  const [checkoutGiftCardId, setCheckoutGiftCardId] = useState<string>('');
+  const [receiptApt, setReceiptApt] = useState<Appointment | null>(null);
+
   const [showWalkInModal, setShowWalkInModal] = useState(false);
   const [showBlockModal, setShowBlockModal] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -140,7 +174,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
     [businessConfig, services]
   );
 
-  // Walk-in form state (supports multi-service combo + provider)
+  // Walk-in & recurring series form state
+  const [walkInClientId, setWalkInClientId] = useState('walk_in');
   const [walkInName, setWalkInName] = useState('');
   const [walkInPhone, setWalkInPhone] = useState('');
   const [walkInEmail, setWalkInEmail] = useState('');
@@ -149,6 +184,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
   const [walkInDate, setWalkInDate] = useState(todayStr);
   const [walkInTime, setWalkInTime] = useState('11:00');
   const [walkInNotes, setWalkInNotes] = useState('');
+  const [walkInRepeatWeeks, setWalkInRepeatWeeks] = useState<number>(0);
+  const [walkInRepeatCount, setWalkInRepeatCount] = useState<number>(3);
+  const [walkInWaitlistSource, setWalkInWaitlistSource] = useState<WaitlistEntry | null>(null);
 
   // Time block form state (provider-scoped)
   const [blockProvider, setBlockProvider] = useState('All');
@@ -157,12 +195,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
   const [blockDuration, setBlockDuration] = useState(60);
   const [blockReason, setBlockReason] = useState('Lunch Break');
 
-  // Client CRM search & editor
+  // Client CRM search, editor, visit history & formula logs
   const [clientSearch, setClientSearch] = useState('');
   const [editingClientUid, setEditingClientUid] = useState<string | null>(null);
+  const [expandedHistoryUid, setExpandedHistoryUid] = useState<string | null>(null);
   const [crmNotes, setCrmNotes] = useState('');
   const [crmPhone, setCrmPhone] = useState('');
   const [crmPoints, setCrmPoints] = useState(0);
+
+  // Timestamped Stylist Formula Log form state (used in CRM & Appointment Detail Drawer)
+  const [formulaFormKey, setFormulaFormKey] = useState<string | null>(null);
+  const [fmlDate, setFmlDate] = useState(todayStr);
+  const [fmlService, setFmlService] = useState('');
+  const [fmlStylist, setFmlStylist] = useState(businessConfig.ownerName || 'Owner');
+  const [fmlMix, setFmlMix] = useState('');
+  const [fmlProcessing, setFmlProcessing] = useState('');
+  const [savingFormula, setSavingFormula] = useState(false);
+
+  const activeWaitlist = useMemo(
+    () => waitlist.filter((w) => w.status === 'waiting' || w.status === 'notified'),
+    [waitlist]
+  );
 
   // Computed Studio KPIs
   const kpis = useMemo(() => {
@@ -174,7 +227,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
     ).length;
     const completedRevenue = appointments
       .filter((a) => a.status === 'completed')
-      .reduce((sum, a) => sum + a.finalPriceCents, 0);
+      .reduce((sum, a) => sum + a.finalPriceCents + (a.tipCents || 0), 0);
     const activeOrdersRevenue = orders
       .filter((o) => o.status === 'completed')
       .reduce((sum, o) => sum + o.totalCents, 0);
@@ -276,13 +329,111 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
   }, [clients, clientSearch]);
 
   const openWalkInAt = (dateStr: string, startTime: string) => {
+    setWalkInClientId('walk_in');
+    setWalkInWaitlistSource(null);
     setWalkInDate(dateStr);
     setWalkInTime(startTime);
-    setWalkInProvider(providerFilter !== 'All' ? providerFilter : studioProviders[0] || businessConfig.ownerName);
+    setWalkInRepeatWeeks(0);
+    setWalkInRepeatCount(3);
+    setWalkInProvider(
+      providerFilter !== 'All' ? providerFilter : studioProviders[0] || businessConfig.ownerName
+    );
     if (walkInServiceIds.length === 0 && services[0]) {
       setWalkInServiceIds([services[0].id]);
     }
     setShowWalkInModal(true);
+  };
+
+  const openRebookFromAppointment = (apt: Appointment, weeksAhead = 4) => {
+    setWalkInClientId(apt.clientId || 'walk_in');
+    setWalkInWaitlistSource(null);
+    setWalkInName(apt.clientName);
+    setWalkInPhone(apt.clientPhone || '');
+    setWalkInEmail(apt.clientEmail || '');
+    setWalkInServiceIds(apt.serviceIds && apt.serviceIds.length > 0 ? apt.serviceIds : [apt.serviceId]);
+    setWalkInProvider(apt.providerName);
+    setWalkInDate(addDays(apt.dateStr, weeksAhead * 7));
+    setWalkInTime(apt.startTime);
+    setWalkInNotes(apt.notes || '');
+    setWalkInRepeatWeeks(weeksAhead);
+    setWalkInRepeatCount(2);
+    setSelectedApt(null);
+    setShowWalkInModal(true);
+  };
+
+  const openBookFromWaitlist = (entry: WaitlistEntry) => {
+    setWalkInClientId(entry.clientId || 'walk_in');
+    setWalkInWaitlistSource(entry);
+    setWalkInName(entry.clientName);
+    setWalkInPhone(entry.clientPhone || '');
+    setWalkInEmail(entry.clientEmail || '');
+    setWalkInServiceIds(entry.serviceId ? [entry.serviceId] : services[0] ? [services[0].id] : []);
+    setWalkInProvider(entry.providerName || studioProviders[0] || businessConfig.ownerName);
+    setWalkInDate(entry.dateStr);
+    setWalkInTime(
+      entry.preferredWindow === 'morning'
+        ? '10:00'
+        : entry.preferredWindow === 'evening'
+          ? '17:30'
+          : '13:00'
+    );
+    setWalkInNotes(entry.notes || 'Booked from waitlist');
+    setWalkInRepeatWeeks(0);
+    setShowWalkInModal(true);
+  };
+
+  const openCheckoutModal = (apt: Appointment) => {
+    setCheckoutTarget(apt);
+    setCheckoutMethod(apt.paymentMethod && apt.paymentMethod !== 'unpaid' ? apt.paymentMethod : 'cash');
+    setCheckoutTipDollars(apt.tipCents ? (apt.tipCents / 100).toFixed(2) : '0');
+    setCheckoutPackageId('');
+    setCheckoutGiftCardId('');
+  };
+
+  const openFormulaForm = (params: {
+    formKey: string;
+    dateStr?: string;
+    serviceName?: string;
+    stylistName?: string;
+  }) => {
+    setFormulaFormKey(params.formKey);
+    setFmlDate(params.dateStr || todayStr);
+    setFmlService(params.serviceName || services[0]?.name || 'Color / Gloss');
+    setFmlStylist(params.stylistName || studioProviders[0] || businessConfig.ownerName);
+    setFmlMix('');
+    setFmlProcessing('');
+  };
+
+  const handleSaveFormulaLog = async (params: {
+    clientId: string;
+    clientName: string;
+    appointmentId?: string;
+  }) => {
+    if (!fmlMix.trim()) {
+      showToast('Enter the color/treatment formula mix first.', 'error');
+      return;
+    }
+    setSavingFormula(true);
+    try {
+      await saveFormulaLog({
+        clientId: params.clientId,
+        clientName: params.clientName,
+        appointmentId: params.appointmentId,
+        serviceName: fmlService || 'Color / Treatment',
+        stylistName: fmlStylist || businessConfig.ownerName,
+        dateStr: fmlDate || todayStr,
+        formulaText: fmlMix,
+        processingNotes: fmlProcessing,
+      });
+      setFormulaFormKey(null);
+      setFmlMix('');
+      setFmlProcessing('');
+      showToast('Formula logged to client history!', 'success');
+    } catch {
+      showToast('Could not save formula log.', 'error');
+    } finally {
+      setSavingFormula(false);
+    }
   };
 
   const toggleWalkInService = (id: string) => {
@@ -302,27 +453,88 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
     return resolved.length > 0 ? resolved : services[0] ? [services[0]] : [];
   }, [services, walkInServiceIds]);
 
-  const handleStatusChange = async (apt: Appointment, nextStatus: AppointmentStatus) => {
+  const handleStatusChange = async (
+    apt: Appointment,
+    nextStatus: AppointmentStatus,
+    checkoutOpts?: {
+      paymentMethod: PaymentMethod;
+      tipCents: number;
+      clientPackageId?: string;
+      giftCardId?: string;
+      giftCardApplyCents?: number;
+      openReceipt?: boolean;
+    }
+  ) => {
     setBusyId(apt.id);
     try {
-      await updateAppointmentStatus({
+      const redeemed = await updateAppointmentStatus({
         appointment: apt,
         newStatus: nextStatus,
         loyaltyPointsPerDollar: businessConfig.loyaltyPointsPerDollar,
+        paymentMethod: checkoutOpts?.paymentMethod,
+        tipCents: checkoutOpts?.tipCents,
+        clientPackageId: checkoutOpts?.clientPackageId,
+        giftCardId: checkoutOpts?.giftCardId,
+        giftCardApplyCents: checkoutOpts?.giftCardApplyCents,
       });
+      const updatedApt: Appointment = {
+        ...apt,
+        status: nextStatus,
+        paymentMethod: checkoutOpts?.paymentMethod ?? apt.paymentMethod,
+        tipCents: checkoutOpts?.tipCents ?? apt.tipCents,
+        packageRedeemedId: checkoutOpts?.clientPackageId || apt.packageRedeemedId,
+        packageRedeemedTitle: redeemed?.packageRedeemedTitle || apt.packageRedeemedTitle,
+        giftCardCode: redeemed?.giftCardCode || apt.giftCardCode,
+        giftCardAppliedCents: redeemed?.giftCardAppliedCents ?? apt.giftCardAppliedCents,
+        pointsRefunded:
+          nextStatus === 'cancelled' && (apt.pointsRedeemed || 0) > 0
+            ? true
+            : apt.pointsRefunded,
+      };
       if (selectedApt?.id === apt.id) {
-        setSelectedApt({ ...apt, status: nextStatus });
+        setSelectedApt(updatedApt);
+      }
+      if (checkoutTarget?.id === apt.id) {
+        setCheckoutTarget(null);
+      }
+      if (checkoutOpts?.openReceipt) {
+        setReceiptApt(updatedApt);
       }
       showToast(
         nextStatus === 'completed'
-          ? 'Marked complete and awarded loyalty points.'
-          : nextStatus === 'cancelled' && (apt.pointsRedeemed || 0) > 0
+          ? redeemed?.packageRedeemedTitle
+            ? `Redeemed 1 session from ${redeemed.packageRedeemedTitle}!`
+            : redeemed?.giftCardAppliedCents
+              ? `Checkout complete (${formatCurrency(redeemed.giftCardAppliedCents)} gift card applied)!`
+              : 'Checkout recorded & loyalty points awarded!'
+          : nextStatus === 'cancelled' && (apt.pointsRedeemed || 0) > 0 && !apt.pointsRefunded
             ? `Cancelled & refunded ${apt.pointsRedeemed} loyalty pts.`
             : `Appointment marked ${nextStatus}.`,
         'success'
       );
+    } catch (err) {
+      if (err instanceof Error && err.message === 'PACKAGE_EXHAUSTED') {
+        showToast('That prepaid package has no active sessions remaining.', 'error');
+      } else if (err instanceof Error && err.message === 'GIFTCARD_UNAVAILABLE') {
+        showToast('That gift certificate is inactive or has $0 remaining.', 'error');
+      } else {
+        showToast('Could not update appointment status.', 'error');
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRefundPoints = async (apt: Appointment) => {
+    setBusyId(apt.id);
+    try {
+      await refundAppointmentPoints(apt);
+      if (selectedApt?.id === apt.id) {
+        setSelectedApt({ ...apt, pointsRefunded: true });
+      }
+      showToast(`Refunded ${apt.pointsRedeemed} loyalty points to ${apt.clientName}.`, 'success');
     } catch {
-      showToast('Could not update appointment status.', 'error');
+      showToast('Could not refund loyalty points.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -347,7 +559,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
       return;
     }
     try {
-      await createWalkInAppointment({
+      const result = await createWalkInAppointment({
+        clientId: walkInClientId,
         clientName: walkInName,
         clientEmail: walkInEmail,
         clientPhone: walkInPhone,
@@ -356,15 +569,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
         dateStr: walkInDate,
         startTime: walkInTime,
         notes: walkInNotes,
+        repeatEveryWeeks: walkInRepeatWeeks,
+        repeatCount: walkInRepeatCount,
       });
+      if (walkInWaitlistSource) {
+        await updateWaitlistStatus(walkInWaitlistSource, 'booked', businessConfig.name).catch(
+          () => {}
+        );
+      }
+      setWalkInClientId('walk_in');
+      setWalkInWaitlistSource(null);
       setWalkInName('');
       setWalkInPhone('');
       setWalkInEmail('');
       setWalkInNotes('');
+      setWalkInRepeatWeeks(0);
       setShowWalkInModal(false);
-      showToast('Walk-in appointment added to calendar.', 'success');
-    } catch {
-      showToast('Could not save walk-in booking.', 'error');
+      showToast(
+        result.count > 1
+          ? `Scheduled ${result.count} recurring visits on your calendar!`
+          : 'Booking added to calendar.',
+        'success'
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('SLOT_TAKEN')) {
+        const conflictDate = err.message.split(':')[1] || walkInDate;
+        showToast(`Time slot is already booked on ${conflictDate}. Choose another time.`, 'error');
+      } else {
+        showToast('Could not save booking.', 'error');
+      }
     }
   };
 
@@ -477,10 +710,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
       <div className="border-b border-stone-200 flex items-center gap-6 overflow-x-auto no-scrollbar">
         {(
           [
-            ['schedule', 'Schedule'],
+            ['schedule', activeWaitlist.length > 0 ? `Schedule (${activeWaitlist.length} Waitlist)` : 'Schedule'],
             ['services', 'Services & Classes'],
-            ['catalog', 'Products, Orders & Deals'],
+            ['catalog', 'Shop, Packages & Gifts'],
             ['clients', `Clients (${clients.length})`],
+            ['reports', 'Reports & Reviews'],
             ['settings', 'Studio Settings'],
           ] as const
         ).map(([key, label]) => (
@@ -902,11 +1136,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
                             <button
                               type="button"
                               disabled={busyId === apt.id}
-                              onClick={() => void handleStatusChange(apt, 'completed')}
+                              onClick={() => openCheckoutModal(apt)}
                               className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#15803D] text-white text-xs font-medium hover:bg-[#166534] inline-flex items-center gap-1.5"
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Complete &amp; Award Pts
+                              <CreditCard className="w-3.5 h-3.5" />
+                              Checkout &amp; Complete
                             </button>
                             <button
                               type="button"
@@ -946,11 +1180,127 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
                             </button>
                           </>
                         )}
+                        {apt.status === 'completed' && (
+                          <button
+                            type="button"
+                            onClick={() => openRebookFromAppointment(apt, 4)}
+                            className="min-h-[40px] px-3 py-1.5 rounded-xl border border-stone-200 bg-white text-stone-800 text-xs font-medium hover:bg-stone-50 inline-flex items-center gap-1.5"
+                          >
+                            <Repeat className="w-3.5 h-3.5 text-[#D93848]" />
+                            Rebook +4w
+                          </button>
+                        )}
+                        {apt.status === 'cancelled' &&
+                          (apt.pointsRedeemed || 0) > 0 &&
+                          !apt.pointsRefunded &&
+                          apt.clientId !== 'walk_in' && (
+                            <button
+                              type="button"
+                              disabled={busyId === apt.id}
+                              onClick={() => void handleRefundPoints(apt)}
+                              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 inline-flex items-center gap-1.5"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Refund {apt.pointsRedeemed} pts
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          onClick={() => setReceiptApt(apt)}
+                          className="min-h-[40px] px-3 py-1.5 rounded-xl border border-stone-200 bg-white text-stone-700 text-xs font-medium hover:bg-stone-50 inline-flex items-center gap-1.5"
+                        >
+                          <Receipt className="w-3.5 h-3.5" />
+                          Receipt
+                        </button>
                       </div>
                     </div>
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Client Waitlist Queue */}
+          {activeWaitlist.length > 0 && (
+            <div className="bg-white border border-stone-200 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-stone-900 inline-flex items-center gap-2">
+                    <BellRing className="w-4 h-4 text-[#D93848]" />
+                    Waitlist Queue ({activeWaitlist.length})
+                  </h2>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Clients waiting for an opening. Notify them or book directly into a cancelled slot.
+                  </p>
+                </div>
+              </div>
+              <div className="divide-y divide-stone-100">
+                {activeWaitlist.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-stone-900">
+                        {entry.clientName}{' '}
+                        <span className="font-normal text-stone-500">— {entry.serviceName}</span>
+                      </p>
+                      <p className="text-xs text-stone-500">
+                        {formatShortDate(entry.dateStr)} · {entry.preferredWindow} · {entry.providerName}
+                        {entry.clientPhone ? ` · ${entry.clientPhone}` : ''}
+                        {entry.status === 'notified' ? ' · Already notified' : ''}
+                        {entry.notes ? ` · "${entry.notes}"` : ''}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openBookFromWaitlist(entry)}
+                        className="min-h-[38px] px-3 rounded-lg bg-[#D93848] text-white text-xs font-semibold hover:bg-[#BE2B3B]"
+                      >
+                        Book Now
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateWaitlistStatus(entry, 'notified', businessConfig.name).then(() =>
+                            showToast(`Notified ${entry.clientName} in-app!`, 'success')
+                          )
+                        }
+                        className="min-h-[38px] px-3 rounded-lg border border-stone-200 bg-white text-xs font-medium text-stone-800 hover:bg-stone-50"
+                      >
+                        Notify In-App
+                      </button>
+                      {entry.clientPhone && (
+                        <a
+                          href={buildWaitlistSmsHref({
+                            clientName: entry.clientName,
+                            clientPhone: entry.clientPhone,
+                            serviceName: entry.serviceName,
+                            dateStr: entry.dateStr,
+                            studioName: businessConfig.name,
+                          })}
+                          className="min-h-[38px] px-3 rounded-lg border border-stone-200 bg-white text-xs font-medium text-stone-800 hover:bg-stone-50 inline-flex items-center gap-1"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          SMS
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void deleteWaitlistEntry(entry.id).then(() =>
+                            showToast('Waitlist entry dismissed.', 'info')
+                          )
+                        }
+                        className="min-h-[38px] px-2.5 rounded-lg text-xs text-stone-500 hover:text-red-600 hover:bg-red-50"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -1012,17 +1362,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
             <div className="bg-white border border-stone-200 rounded-2xl divide-y divide-stone-100">
               {filteredClients.map((client) => {
                 const isEditing = editingClientUid === client.uid;
+                const isHistoryOpen = expandedHistoryUid === client.uid;
+                const clientVisits = appointments.filter((a) => a.clientId === client.uid);
                 return (
                   <div key={client.uid} className="p-5 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div>
-                        <h3 className="text-base font-bold text-stone-900">{client.displayName}</h3>
+                        <h3 className="text-base font-bold text-stone-900 flex items-center gap-2">
+                          <span>{client.displayName}</span>
+                          {client.intakeForm?.consentAccepted && (
+                            <span className="text-[11px] font-semibold text-[#15803D] inline-flex items-center gap-1">
+                              <ClipboardCheck className="w-3.5 h-3.5" />
+                              Intake Signed
+                            </span>
+                          )}
+                        </h3>
                         <p className="text-xs text-stone-500 mt-0.5">
                           {client.email}
                           {client.phone ? ` · ${client.phone}` : ''}
                         </p>
                       </div>
-                      <div className="flex items-center gap-4 text-xs text-stone-600 tabular-nums">
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-stone-600 tabular-nums">
                         <span>{client.visitCount} visits</span>
                         <span className="font-mono font-semibold text-[#15803D]">
                           {formatCurrency(client.totalSpentCents)}
@@ -1030,6 +1390,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
                         <span className="font-mono font-semibold text-stone-900">
                           {client.loyaltyPoints} pts
                         </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedHistoryUid(isHistoryOpen ? null : client.uid)
+                          }
+                          className="min-h-[38px] px-3 rounded-lg border border-stone-200 text-stone-800 font-medium hover:bg-stone-50 inline-flex items-center gap-1.5"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                          {isHistoryOpen ? 'Hide History' : `History (${clientVisits.length})`}
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -1054,6 +1424,226 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
                         <span className="font-semibold text-stone-900">Formula / Notes:</span>{' '}
                         {client.notes}
                       </p>
+                    )}
+
+                    {/* Expandable Intake Form & Visit History */}
+                    {isHistoryOpen && (
+                      <div className="pt-3 border-t border-stone-100 space-y-3">
+                        {client.intakeForm &&
+                        (client.intakeForm.hairHistory ||
+                          client.intakeForm.allergies ||
+                          client.intakeForm.preferences ||
+                          client.intakeForm.consentAccepted) ? (
+                          <div className="rounded-xl border border-stone-200 bg-[#FAF9F7] p-3.5 space-y-1.5 text-xs">
+                            <p className="font-bold text-stone-900">
+                              Client Digital Intake Form
+                              {client.intakeForm.signedAtStr
+                                ? ` · Signed ${client.intakeForm.signedAtStr}`
+                                : ''}
+                            </p>
+                            {client.intakeForm.allergies && (
+                              <p className="text-red-700">
+                                <span className="font-semibold">Allergies:</span>{' '}
+                                {client.intakeForm.allergies}
+                              </p>
+                            )}
+                            {client.intakeForm.hairHistory && (
+                              <p className="text-stone-700">
+                                <span className="font-semibold text-stone-900">History:</span>{' '}
+                                {client.intakeForm.hairHistory}
+                              </p>
+                            )}
+                            {client.intakeForm.preferences && (
+                              <p className="text-stone-700">
+                                <span className="font-semibold text-stone-900">Preferences:</span>{' '}
+                                {client.intakeForm.preferences}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-stone-500">
+                            Client has not filled out their digital intake form yet.
+                          </p>
+                        )}
+
+                        {/* Timestamped Stylist Formula Logs */}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-bold text-stone-900 inline-flex items-center gap-1.5">
+                              <FlaskConical className="w-3.5 h-3.5 text-[#D93848]" />
+                              Color &amp; Treatment Formula History
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                formulaFormKey === `crm_${client.uid}`
+                                  ? setFormulaFormKey(null)
+                                  : openFormulaForm({ formKey: `crm_${client.uid}` })
+                              }
+                              className="min-h-[32px] px-2.5 rounded-lg bg-stone-900 text-white text-[11px] font-semibold hover:bg-stone-800 inline-flex items-center gap-1"
+                            >
+                              <Plus className="w-3 h-3" />
+                              {formulaFormKey === `crm_${client.uid}` ? 'Close' : 'Log Formula'}
+                            </button>
+                          </div>
+
+                          {formulaFormKey === `crm_${client.uid}` && (
+                            <div className="rounded-xl border border-stone-200 bg-[#FAF9F7] p-3.5 space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <input
+                                  type="date"
+                                  value={fmlDate}
+                                  onChange={(e) => setFmlDate(e.target.value)}
+                                  className="min-h-[38px] px-2.5 rounded-lg border border-stone-200 bg-white text-xs"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Service (e.g. Balayage)"
+                                  maxLength={120}
+                                  value={fmlService}
+                                  onChange={(e) => setFmlService(e.target.value)}
+                                  className="min-h-[38px] px-2.5 rounded-lg border border-stone-200 bg-white text-xs"
+                                />
+                                <select
+                                  value={fmlStylist}
+                                  onChange={(e) => setFmlStylist(e.target.value)}
+                                  className="min-h-[38px] px-2.5 rounded-lg border border-stone-200 bg-white text-xs"
+                                >
+                                  {studioProviders.map((prov) => (
+                                    <option key={prov} value={prov}>
+                                      {prov}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <textarea
+                                rows={2}
+                                maxLength={600}
+                                placeholder="Formula mix (e.g. Root: 6N 30g + 20vol 30g; Toner: 9V + 9P 1:1)"
+                                value={fmlMix}
+                                onChange={(e) => setFmlMix(e.target.value)}
+                                className="w-full px-3 py-2 rounded-lg border border-stone-200 bg-white text-xs"
+                              />
+                              <input
+                                type="text"
+                                maxLength={400}
+                                placeholder="Processing time / heat / results notes (optional)"
+                                value={fmlProcessing}
+                                onChange={(e) => setFmlProcessing(e.target.value)}
+                                className="w-full min-h-[38px] px-3 rounded-lg border border-stone-200 bg-white text-xs"
+                              />
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  disabled={savingFormula}
+                                  onClick={() =>
+                                    void handleSaveFormulaLog({
+                                      clientId: client.uid,
+                                      clientName: client.displayName,
+                                    })
+                                  }
+                                  className="min-h-[36px] px-4 rounded-lg bg-[#D93848] text-white text-xs font-semibold hover:bg-[#BE2B3B] disabled:opacity-50"
+                                >
+                                  {savingFormula ? 'Saving...' : 'Save Formula Log'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {(() => {
+                            const clientFormulas = formulaLogs.filter(
+                              (f) => f.clientId === client.uid
+                            );
+                            if (clientFormulas.length === 0) {
+                              return (
+                                <p className="text-xs text-stone-500">
+                                  No timestamped color or treatment formulas recorded yet.
+                                </p>
+                              );
+                            }
+                            return (
+                              <div className="divide-y divide-stone-100 rounded-xl border border-stone-200 bg-white">
+                                {clientFormulas.map((log) => (
+                                  <div
+                                    key={log.id}
+                                    className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs"
+                                  >
+                                    <div className="space-y-0.5 min-w-0">
+                                      <p className="font-mono text-[11px] text-stone-500 tabular-nums">
+                                        {formatShortDate(log.dateStr)} · {log.serviceName} ·{' '}
+                                        {log.stylistName}
+                                      </p>
+                                      <p className="font-semibold text-stone-900 whitespace-pre-wrap">
+                                        {log.formulaText}
+                                      </p>
+                                      {log.processingNotes && (
+                                        <p className="text-stone-600">{log.processingNotes}</p>
+                                      )}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void deleteFormulaLog(log.id).then(() =>
+                                          showToast('Formula log removed.', 'info')
+                                        )
+                                      }
+                                      aria-label="Delete formula log"
+                                      className="p-1.5 rounded-lg text-stone-400 hover:text-red-600 hover:bg-red-50 shrink-0"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-bold text-stone-900">Visit History</p>
+                          {clientVisits.length === 0 ? (
+                            <p className="text-xs text-stone-500">No appointments logged yet.</p>
+                          ) : (
+                            <div className="divide-y divide-stone-100 rounded-xl border border-stone-200 bg-white">
+                              {clientVisits.slice(0, 10).map((visit) => (
+                                <div
+                                  key={visit.id}
+                                  className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                >
+                                  <div>
+                                    <p className="font-semibold text-stone-900">
+                                      {visit.serviceName}
+                                    </p>
+                                    <p className="text-stone-500 tabular-nums">
+                                      {formatShortDate(visit.dateStr)} · {formatTime12h(visit.startTime)} ·{' '}
+                                      {visit.providerName} ·{' '}
+                                      <span className="capitalize font-medium text-stone-700">
+                                        {visit.status}
+                                      </span>
+                                      {visit.paymentMethod && visit.paymentMethod !== 'unpaid'
+                                        ? ` · ${PAYMENT_METHOD_LABELS[visit.paymentMethod]}`
+                                        : ''}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-2.5">
+                                    <span className="font-mono font-semibold text-[#15803D] tabular-nums">
+                                      {formatCurrency(visit.finalPriceCents + (visit.tipCents || 0))}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setReceiptApt(visit)}
+                                      className="px-2.5 py-1 rounded-lg border border-stone-200 text-stone-700 hover:bg-stone-50 inline-flex items-center gap-1"
+                                    >
+                                      <Receipt className="w-3 h-3" />
+                                      Receipt
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     )}
 
                     {isEditing && (
@@ -1112,7 +1702,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
         </div>
       )}
 
-      {/* TAB 5: STUDIO SETTINGS & PLAY STORE READINESS */}
+      {/* TAB 5: REVENUE REPORTS, TAX CSV & REVIEW MODERATION */}
+      {activeTab === 'reports' && <AdminReportsAndReviews />}
+
+      {/* TAB 6: STUDIO SETTINGS & PLAY STORE READINESS */}
       {activeTab === 'settings' && <AdminSettingsTab />}
 
       {/* Appointment Detail / Action Drawer (from clicking calendar block) */}
@@ -1184,11 +1777,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
                 <button
                   type="button"
                   disabled={busyId === selectedApt.id}
-                  onClick={() => void handleStatusChange(selectedApt, 'completed')}
+                  onClick={() => openCheckoutModal(selectedApt)}
                   className="w-full min-h-[44px] rounded-xl bg-[#15803D] text-white text-sm font-semibold hover:bg-[#166534] inline-flex items-center justify-center gap-2"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  Complete &amp; Award Loyalty Pts
+                  <CreditCard className="w-4 h-4" />
+                  Checkout, Tip &amp; Complete
                 </button>
                 <div className="grid grid-cols-3 gap-2">
                   <button
@@ -1236,6 +1829,108 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
                   <XCircle className="w-4 h-4" />
                   Cancel Appointment
                 </button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-1 border-t border-stone-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setReceiptApt(selectedApt);
+                  setSelectedApt(null);
+                }}
+                className="flex-1 min-h-[42px] rounded-xl border border-stone-200 bg-white text-stone-800 text-xs font-semibold hover:bg-stone-50 inline-flex items-center justify-center gap-1.5"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                Digital Receipt
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  formulaFormKey === `apt_${selectedApt.id}`
+                    ? setFormulaFormKey(null)
+                    : openFormulaForm({
+                        formKey: `apt_${selectedApt.id}`,
+                        dateStr: selectedApt.dateStr,
+                        serviceName: selectedApt.serviceName,
+                        stylistName: selectedApt.providerName,
+                      })
+                }
+                className="flex-1 min-h-[42px] rounded-xl border border-stone-200 bg-white text-stone-800 text-xs font-semibold hover:bg-stone-50 inline-flex items-center justify-center gap-1.5"
+              >
+                <FlaskConical className="w-3.5 h-3.5 text-[#D93848]" />
+                Log Formula
+              </button>
+              {selectedApt.status === 'completed' && (
+                <button
+                  type="button"
+                  onClick={() => openRebookFromAppointment(selectedApt, 4)}
+                  className="flex-1 min-h-[42px] rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800 inline-flex items-center justify-center gap-1.5"
+                >
+                  <Repeat className="w-3.5 h-3.5" />
+                  Rebook (+4 wks)
+                </button>
+              )}
+              {selectedApt.status === 'cancelled' &&
+                (selectedApt.pointsRedeemed || 0) > 0 &&
+                !selectedApt.pointsRefunded &&
+                selectedApt.clientId !== 'walk_in' && (
+                  <button
+                    type="button"
+                    disabled={busyId === selectedApt.id}
+                    onClick={() => void handleRefundPoints(selectedApt)}
+                    className="flex-1 min-h-[42px] rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Refund {selectedApt.pointsRedeemed} pts
+                  </button>
+                )}
+            </div>
+
+            {formulaFormKey === `apt_${selectedApt.id}` && (
+              <div className="rounded-xl border border-stone-200 bg-[#FAF9F7] p-3.5 space-y-2.5">
+                <p className="text-xs font-bold text-stone-900">
+                  Quick Formula Log — {selectedApt.clientName}
+                </p>
+                <textarea
+                  rows={2}
+                  maxLength={600}
+                  placeholder="Color mix / treatment formula..."
+                  value={fmlMix}
+                  onChange={(e) => setFmlMix(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-stone-200 bg-white text-xs"
+                />
+                <input
+                  type="text"
+                  maxLength={400}
+                  placeholder="Processing time / developer / notes (optional)"
+                  value={fmlProcessing}
+                  onChange={(e) => setFmlProcessing(e.target.value)}
+                  className="w-full min-h-[38px] px-3 rounded-lg border border-stone-200 bg-white text-xs"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFormulaFormKey(null)}
+                    className="min-h-[36px] px-3 rounded-lg border border-stone-200 bg-white text-xs text-stone-600"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingFormula}
+                    onClick={() =>
+                      void handleSaveFormulaLog({
+                        clientId: selectedApt.clientId || 'walk_in',
+                        clientName: selectedApt.clientName,
+                        appointmentId: selectedApt.id,
+                      })
+                    }
+                    className="min-h-[36px] px-4 rounded-lg bg-[#D93848] text-white text-xs font-semibold hover:bg-[#BE2B3B] disabled:opacity-50"
+                  >
+                    {savingFormula ? 'Saving...' : 'Save Formula'}
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1375,6 +2070,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
                 />
               </div>
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-stone-600 mb-1">
+                  Recurring Schedule
+                </label>
+                <select
+                  value={walkInRepeatWeeks}
+                  onChange={(e) => setWalkInRepeatWeeks(Number(e.target.value))}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 bg-white text-sm"
+                >
+                  <option value={0}>Single visit</option>
+                  <option value={2}>Every 2 weeks</option>
+                  <option value={4}>Every 4 weeks</option>
+                  <option value={6}>Every 6 weeks</option>
+                  <option value={8}>Every 8 weeks</option>
+                </select>
+              </div>
+              {walkInRepeatWeeks > 0 && (
+                <div>
+                  <label className="block text-xs font-medium text-stone-600 mb-1">
+                    Total Visits
+                  </label>
+                  <select
+                    value={walkInRepeatCount}
+                    onChange={(e) => setWalkInRepeatCount(Number(e.target.value))}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 bg-white text-sm font-mono"
+                  >
+                    {[2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>
+                        {n} visits
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
             <div>
               <label className="block text-xs font-medium text-stone-600 mb-1">Notes</label>
               <input
@@ -1388,7 +2120,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
               type="submit"
               className="w-full min-h-[46px] rounded-xl bg-[#D93848] text-white text-sm font-semibold hover:bg-[#BE2B3B]"
             >
-              Add to Calendar
+              {walkInRepeatWeeks > 0
+                ? `Schedule ${walkInRepeatCount} Recurring Visits`
+                : 'Add to Calendar'}
             </button>
           </form>
         </div>
@@ -1486,6 +2220,284 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onExitAdmin }) =
           </form>
         </div>
       )}
+
+      {/* Checkout Register, Package/Gift Card Redemption & Front-Desk QR Modal */}
+      {checkoutTarget &&
+        (() => {
+          const matchingPackages = clientPackages.filter(
+            (cp) =>
+              cp.status === 'active' &&
+              cp.remainingSessions > 0 &&
+              (checkoutTarget.clientId === 'walk_in' ||
+                cp.clientId === checkoutTarget.clientId ||
+                cp.clientName.toLowerCase() === checkoutTarget.clientName.toLowerCase())
+          );
+          const activeGiftCards = giftCards.filter(
+            (gc) => gc.status === 'active' && gc.balanceCents > 0
+          );
+          const selectedPkg = matchingPackages.find((cp) => cp.id === checkoutPackageId) || null;
+          const selectedGc = activeGiftCards.find((gc) => gc.id === checkoutGiftCardId) || null;
+
+          const serviceAfterPkgCents = selectedPkg ? 0 : checkoutTarget.finalPriceCents;
+          const giftCardApplyCents = selectedGc
+            ? Math.min(selectedGc.balanceCents, serviceAfterPkgCents)
+            : 0;
+          const tipCents = Math.max(
+            0,
+            Math.round(parseFloat(checkoutTipDollars || '0') * 100)
+          );
+          const netCashDueCents = Math.max(0, serviceAfterPkgCents - giftCardApplyCents) + tipCents;
+
+          return (
+            <div
+              className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm p-0 sm:p-4"
+              onClick={() => setCheckoutTarget(null)}
+            >
+              <div
+                className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-2xl p-6 space-y-4"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-stone-900">Studio Checkout Register</h2>
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      {checkoutTarget.clientName} · {checkoutTarget.serviceName}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCheckoutTarget(null)}
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center text-stone-500"
+                    aria-label="Close checkout"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {/* Prepaid Package Redemption */}
+                {matchingPackages.length > 0 && (
+                  <div className="rounded-xl border border-stone-200 bg-[#FAF9F7] p-3.5 space-y-2">
+                    <label className="block text-xs font-bold text-stone-800 inline-flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-[#D93848]" />
+                      Apply Prepaid Package Session
+                    </label>
+                    <select
+                      value={checkoutPackageId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCheckoutPackageId(val);
+                        if (val) {
+                          setCheckoutGiftCardId('');
+                          setCheckoutMethod('package');
+                        } else if (checkoutMethod === 'package') {
+                          setCheckoutMethod('cash');
+                        }
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-stone-200 bg-white text-xs text-stone-900"
+                    >
+                      <option value="">Do not redeem package</option>
+                      {matchingPackages.map((cp) => (
+                        <option key={cp.id} value={cp.id}>
+                          {cp.packageTitle} ({cp.remainingSessions} of {cp.totalSessions} left)
+                          {checkoutTarget.clientId === 'walk_in' ? ` — ${cp.clientName}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Gift Certificate Redemption */}
+                {activeGiftCards.length > 0 && !selectedPkg && (
+                  <div className="rounded-xl border border-stone-200 bg-[#FAF9F7] p-3.5 space-y-2">
+                    <label className="block text-xs font-bold text-stone-800 inline-flex items-center gap-1.5">
+                      <Gift className="w-3.5 h-3.5 text-[#D93848]" />
+                      Apply Digital Gift Certificate
+                    </label>
+                    <select
+                      value={checkoutGiftCardId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCheckoutGiftCardId(val);
+                        const gc = activeGiftCards.find((g) => g.id === val);
+                        if (gc && gc.balanceCents >= checkoutTarget.finalPriceCents) {
+                          setCheckoutMethod('giftcard');
+                        } else if (!val && checkoutMethod === 'giftcard') {
+                          setCheckoutMethod('cash');
+                        }
+                      }}
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-stone-200 bg-white text-xs text-stone-900 font-mono"
+                    >
+                      <option value="">No gift certificate applied</option>
+                      {activeGiftCards.map((gc) => (
+                        <option key={gc.id} value={gc.id}>
+                          {gc.code} · {formatCurrency(gc.balanceCents)} ({gc.recipientName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Payment Method Picker */}
+                <div>
+                  <label className="block text-xs font-semibold text-stone-700 mb-2">
+                    Payment Method
+                  </label>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        'cash',
+                        'card',
+                        'venmo',
+                        'zelle',
+                        'cashapp',
+                        'check',
+                        'package',
+                        'giftcard',
+                      ] as PaymentMethod[]
+                    ).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setCheckoutMethod(m)}
+                        className={`min-h-[40px] px-2 rounded-xl text-[11px] font-semibold transition-colors ${
+                          checkoutMethod === m
+                            ? 'bg-stone-900 text-white'
+                            : 'border border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+                        }`}
+                      >
+                        {PAYMENT_METHOD_LABELS[m]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Quick Tip Presets + Custom Tip */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-stone-700">
+                    Tip / Gratuity ($)
+                  </label>
+                  <div className="grid grid-cols-4 gap-2">
+                    {[0, 15, 20, 25].map((pct) => {
+                      const presetCents = Math.round((checkoutTarget.finalPriceCents * pct) / 100);
+                      const presetStr = (presetCents / 100).toFixed(2);
+                      return (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => setCheckoutTipDollars(pct === 0 ? '0' : presetStr)}
+                          className="min-h-[38px] rounded-xl border border-stone-200 bg-[#FAF9F7] text-xs font-semibold text-stone-800 hover:border-stone-400 tabular-nums"
+                        >
+                          {pct === 0 ? 'No Tip' : `${pct}%`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={5000}
+                    step="0.50"
+                    value={checkoutTipDollars}
+                    onChange={(e) => setCheckoutTipDollars(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 text-sm font-mono tabular-nums"
+                  />
+                </div>
+
+                {/* Total Summary */}
+                <div className="rounded-xl bg-[#FAF9F7] border border-stone-200 p-4 space-y-1.5 text-xs">
+                  <div className="flex justify-between text-stone-600">
+                    <span>Service Total</span>
+                    <span className="font-mono tabular-nums">
+                      {formatCurrency(checkoutTarget.finalPriceCents)}
+                    </span>
+                  </div>
+                  {selectedPkg && (
+                    <div className="flex justify-between text-[#15803D] font-medium">
+                      <span>Prepaid Package (1 session)</span>
+                      <span className="font-mono tabular-nums">
+                        -{formatCurrency(checkoutTarget.finalPriceCents)}
+                      </span>
+                    </div>
+                  )}
+                  {giftCardApplyCents > 0 && selectedGc && (
+                    <div className="flex justify-between text-[#15803D] font-medium">
+                      <span>Gift Card ({selectedGc.code})</span>
+                      <span className="font-mono tabular-nums">
+                        -{formatCurrency(giftCardApplyCents)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-stone-600">
+                    <span>Tip</span>
+                    <span className="font-mono tabular-nums">{formatCurrency(tipCents)}</span>
+                  </div>
+                  <div className="flex justify-between pt-1.5 border-t border-stone-200 text-sm font-bold text-stone-900">
+                    <span>Balance Due Now</span>
+                    <span className="font-mono text-[#15803D] tabular-nums">
+                      {formatCurrency(netCashDueCents)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Scannable Front-Desk Payment QR Code */}
+                <PaymentQrPanel
+                  businessConfig={businessConfig}
+                  amountCents={netCashDueCents}
+                  note={`${businessConfig.name} — ${checkoutTarget.serviceName}`}
+                  compact
+                  defaultOpen={false}
+                  onToast={showToast}
+                />
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <button
+                    type="button"
+                    disabled={busyId === checkoutTarget.id}
+                    onClick={() =>
+                      void handleStatusChange(checkoutTarget, 'completed', {
+                        paymentMethod: checkoutMethod,
+                        tipCents,
+                        clientPackageId: selectedPkg?.id,
+                        giftCardId: selectedGc?.id,
+                        giftCardApplyCents,
+                        openReceipt: false,
+                      })
+                    }
+                    className="flex-1 min-h-[46px] rounded-xl bg-[#15803D] text-white text-sm font-semibold hover:bg-[#166534] disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    Complete Visit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === checkoutTarget.id}
+                    onClick={() =>
+                      void handleStatusChange(checkoutTarget, 'completed', {
+                        paymentMethod: checkoutMethod,
+                        tipCents,
+                        clientPackageId: selectedPkg?.id,
+                        giftCardId: selectedGc?.id,
+                        giftCardApplyCents,
+                        openReceipt: true,
+                      })
+                    }
+                    className="flex-1 min-h-[46px] rounded-xl bg-stone-900 text-white text-sm font-semibold hover:bg-stone-800 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Receipt className="w-4 h-4" />
+                    Complete &amp; Receipt
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+      <ReceiptModal
+        appointment={receiptApt}
+        businessConfig={businessConfig}
+        onClose={() => setReceiptApt(null)}
+        onToast={showToast}
+      />
     </div>
   );
 };

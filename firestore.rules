@@ -59,6 +59,25 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function isValidPaymentLinks(links) {
+      return links is map
+        && links.keys().hasOnly(['venmo', 'cashApp', 'zelle', 'squareUrl'])
+        && isValidOptionalString(links, 'venmo', 80)
+        && isValidOptionalString(links, 'cashApp', 80)
+        && isValidOptionalString(links, 'zelle', 120)
+        && isValidOptionalString(links, 'squareUrl', 240);
+    }
+
+    function isValidIntakeForm(form) {
+      return form is map
+        && form.keys().hasOnly(['hairHistory', 'allergies', 'preferences', 'consentAccepted', 'signedAtStr'])
+        && isValidOptionalString(form, 'hairHistory', 500)
+        && isValidOptionalString(form, 'allergies', 400)
+        && isValidOptionalString(form, 'preferences', 400)
+        && (!('consentAccepted' in form) || form.consentAccepted is bool)
+        && isValidOptionalString(form, 'signedAtStr', 20);
+    }
+
     // =========================================================================
     // Entity Validation Blueprints (Pillar 2 - Anti-Update-Gap)
     // =========================================================================
@@ -70,7 +89,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'name', 'tagline', 'category', 'ownerName', 'providers', 'city', 'state', 'address',
           'phone', 'email', 'bio', 'openTime', 'closeTime', 'slotIntervalMinutes', 'bufferMinutes',
-          'workDays', 'cancellationPolicy', 'loyaltyPointsPerDollar', 'heroImageUrl', 'updatedAt'
+          'workDays', 'cancellationPolicy', 'loyaltyPointsPerDollar', 'heroImageUrl', 'paymentLinks', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && isValidOptionalString(data, 'tagline', 180)
@@ -91,6 +110,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'cancellationPolicy', 300)
         && data.loyaltyPointsPerDollar is number && data.loyaltyPointsPerDollar >= 0 && data.loyaltyPointsPerDollar <= 100
         && isValidOptionalString(data, 'heroImageUrl', 300)
+        && (!('paymentLinks' in data) || isValidPaymentLinks(data.paymentLinks))
         && data.updatedAt is timestamp;
     }
 
@@ -196,7 +216,7 @@ service cloud.firestore {
           'totalSpentCents', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'email', 'phone', 'notes', 'loyaltyPoints',
+          'uid', 'displayName', 'email', 'phone', 'notes', 'intakeForm', 'loyaltyPoints',
           'visitCount', 'totalSpentCents', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
@@ -204,6 +224,7 @@ service cloud.firestore {
         && data.email is string && data.email.size() <= 120
         && isValidOptionalString(data, 'phone', 30)
         && isValidOptionalString(data, 'notes', 600)
+        && (!('intakeForm' in data) || isValidIntakeForm(data.intakeForm))
         && data.loyaltyPoints is int && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000
         && data.visitCount is int && data.visitCount >= 0 && data.visitCount <= 100000
         && data.totalSpentCents is int && data.totalSpentCents >= 0 && data.totalSpentCents <= 100000000
@@ -220,8 +241,10 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'clientId', 'clientName', 'clientEmail', 'clientPhone', 'bookingType',
           'serviceId', 'serviceIds', 'serviceName', 'providerName', 'dateStr', 'startTime',
-          'durationMinutes', 'priceCents', 'discountCents', 'pointsRedeemed', 'promoCode',
-          'finalPriceCents', 'status', 'locationType', 'notes', 'createdAt', 'updatedAt'
+          'durationMinutes', 'priceCents', 'discountCents', 'pointsRedeemed', 'pointsRefunded',
+          'promoCode', 'finalPriceCents', 'paymentMethod', 'tipCents', 'packageRedeemedId',
+          'packageRedeemedTitle', 'giftCardCode', 'giftCardAppliedCents', 'slotLockId',
+          'recurringGroupId', 'status', 'locationType', 'notes', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.clientId)
         && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
@@ -238,8 +261,17 @@ service cloud.firestore {
         && data.priceCents is int && data.priceCents >= 0 && data.priceCents <= 1000000
         && data.discountCents is int && data.discountCents >= 0 && data.discountCents <= data.priceCents
         && (!('pointsRedeemed' in data) || (data.pointsRedeemed is int && data.pointsRedeemed >= 0 && data.pointsRedeemed <= 100000))
+        && (!('pointsRefunded' in data) || data.pointsRefunded is bool)
         && isValidOptionalString(data, 'promoCode', 24)
         && data.finalPriceCents is int && data.finalPriceCents >= 0 && data.finalPriceCents == (data.priceCents - data.discountCents)
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['cash', 'card', 'venmo', 'zelle', 'cashapp', 'check', 'package', 'giftcard', 'unpaid']))
+        && (!('tipCents' in data) || (data.tipCents is int && data.tipCents >= 0 && data.tipCents <= 500000))
+        && isValidOptionalString(data, 'packageRedeemedId', 128)
+        && isValidOptionalString(data, 'packageRedeemedTitle', 120)
+        && isValidOptionalString(data, 'giftCardCode', 32)
+        && (!('giftCardAppliedCents' in data) || (data.giftCardAppliedCents is int && data.giftCardAppliedCents >= 0 && data.giftCardAppliedCents <= 1000000))
+        && isValidOptionalString(data, 'slotLockId', 128)
+        && isValidOptionalString(data, 'recurringGroupId', 64)
         && data.status is string && data.status in ['pending', 'accepted', 'completed', 'cancelled']
         && data.locationType is string && data.locationType in ['at_business', 'mobile', 'virtual']
         && isValidOptionalString(data, 'notes', 400)
@@ -261,6 +293,46 @@ service cloud.firestore {
         && isValidTimeStr(data.startTime)
         && data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 600
         && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSlotLock(data) {
+      return data.keys().hasAll([
+          'appointmentId', 'clientId', 'providerName', 'dateStr', 'startTime', 'active', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'appointmentId', 'clientId', 'providerName', 'dateStr', 'startTime', 'active', 'updatedAt'
+        ])
+        && isValidId(data.appointmentId)
+        && isValidId(data.clientId)
+        && data.providerName is string && data.providerName.size() >= 1 && data.providerName.size() <= 80
+        && isValidDateStr(data.dateStr)
+        && isValidTimeStr(data.startTime)
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWaitlistEntry(data) {
+      return data.keys().hasAll([
+          'clientId', 'clientName', 'serviceId', 'serviceName', 'providerName',
+          'dateStr', 'preferredWindow', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clientId', 'clientName', 'clientEmail', 'clientPhone', 'serviceId', 'serviceName',
+          'providerName', 'dateStr', 'preferredWindow', 'notes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
+        && isValidOptionalString(data, 'clientEmail', 120)
+        && isValidOptionalString(data, 'clientPhone', 30)
+        && isValidId(data.serviceId)
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 240
+        && data.providerName is string && data.providerName.size() >= 1 && data.providerName.size() <= 80
+        && isValidDateStr(data.dateStr)
+        && data.preferredWindow is string && data.preferredWindow in ['any', 'morning', 'afternoon', 'evening']
+        && isValidOptionalString(data, 'notes', 300)
+        && data.status is string && data.status in ['waiting', 'notified', 'booked', 'dismissed']
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -307,7 +379,8 @@ service cloud.firestore {
           'clientId', 'clientName', 'serviceName', 'rating', 'comment', 'visible', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'clientId', 'clientName', 'serviceName', 'rating', 'comment', 'visible', 'createdAt'
+          'clientId', 'clientName', 'serviceName', 'rating', 'comment',
+          'visible', 'ownerReply', 'ownerRepliedAt', 'createdAt'
         ])
         && isValidId(data.clientId)
         && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
@@ -315,6 +388,8 @@ service cloud.firestore {
         && data.rating is int && data.rating >= 1 && data.rating <= 5
         && data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 500
         && data.visible is bool
+        && isValidOptionalString(data, 'ownerReply', 500)
+        && (!('ownerRepliedAt' in data) || data.ownerRepliedAt is timestamp)
         && data.createdAt is timestamp;
     }
 
@@ -328,6 +403,100 @@ service cloud.firestore {
         && isValidOptionalString(data, 'reason', 120)
         && data.active is bool
         && data.createdAt is timestamp;
+    }
+
+    function isValidServicePackage(data) {
+      return data.keys().hasAll([
+          'title', 'serviceName', 'totalSessions', 'priceCents', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'serviceName', 'description', 'totalSessions', 'priceCents', 'savingsNote',
+          'active', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 120
+        && isValidOptionalString(data, 'description', 300)
+        && data.totalSessions is int && data.totalSessions >= 2 && data.totalSessions <= 50
+        && data.priceCents is int && data.priceCents >= 0 && data.priceCents <= 1000000
+        && isValidOptionalString(data, 'savingsNote', 80)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClientPackage(data) {
+      return data.keys().hasAll([
+          'clientId', 'clientName', 'packageId', 'packageTitle', 'serviceName',
+          'totalSessions', 'remainingSessions', 'priceCents', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clientId', 'clientName', 'clientEmail', 'packageId', 'packageTitle', 'serviceName',
+          'totalSessions', 'remainingSessions', 'priceCents', 'status', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
+        && isValidOptionalString(data, 'clientEmail', 120)
+        && isValidId(data.packageId)
+        && data.packageTitle is string && data.packageTitle.size() >= 1 && data.packageTitle.size() <= 100
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 120
+        && data.totalSessions is int && data.totalSessions >= 1 && data.totalSessions <= 50
+        && data.remainingSessions is int && data.remainingSessions >= 0 && data.remainingSessions <= data.totalSessions
+        && data.priceCents is int && data.priceCents >= 0 && data.priceCents <= 1000000
+        && data.status is string && data.status in ['pending', 'active', 'exhausted', 'cancelled']
+        && isValidOptionalString(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGiftCard(data) {
+      return data.keys().hasAll([
+          'code', 'purchaserUid', 'purchaserName', 'recipientName',
+          'initialBalanceCents', 'balanceCents', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'purchaserUid', 'purchaserName', 'recipientName', 'recipientEmail',
+          'message', 'initialBalanceCents', 'balanceCents', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.code is string && data.code.size() >= 6 && data.code.size() <= 24 && data.code.matches('^[A-Z0-9\\-]+$')
+        && isValidId(data.purchaserUid)
+        && data.purchaserName is string && data.purchaserName.size() >= 1 && data.purchaserName.size() <= 100
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 100
+        && isValidOptionalString(data, 'recipientEmail', 120)
+        && isValidOptionalString(data, 'message', 300)
+        && data.initialBalanceCents is int && data.initialBalanceCents >= 500 && data.initialBalanceCents <= 100000
+        && data.balanceCents is int && data.balanceCents >= 0 && data.balanceCents <= data.initialBalanceCents
+        && data.status is string && data.status in ['pending', 'active', 'redeemed', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFormulaLog(data) {
+      return data.keys().hasAll([
+          'clientId', 'clientName', 'serviceName', 'stylistName', 'dateStr',
+          'formulaText', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clientId', 'clientName', 'appointmentId', 'serviceName', 'stylistName',
+          'dateStr', 'formulaText', 'processingNotes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
+        && isValidOptionalString(data, 'appointmentId', 128)
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 120
+        && data.stylistName is string && data.stylistName.size() >= 1 && data.stylistName.size() <= 80
+        && isValidDateStr(data.dateStr)
+        && data.formulaText is string && data.formulaText.size() >= 1 && data.formulaText.size() <= 600
+        && isValidOptionalString(data, 'processingNotes', 400)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommissionConfig(data) {
+      return data.keys().hasAll(['defaultRate', 'rates', 'updatedAt'])
+        && data.keys().hasOnly(['defaultRate', 'rates', 'updatedAt'])
+        && data.defaultRate is int && data.defaultRate >= 0 && data.defaultRate <= 100
+        && data.rates is map && data.rates.size() <= 20
+        && data.updatedAt is timestamp;
     }
 
     function referencedOfferingExists(data) {
@@ -407,14 +576,12 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Admin full class edit
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'category', 'instructorName', 'dateStr', 'startTime',
             'durationMinutes', 'priceCents', 'locationType', 'capacity',
             'bookedCount', 'active', 'updatedAt'
           ]))
           ||
-          // Action: Client reserve or release 1 spot
           (existing().active == true
             && incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'updatedAt'])
             && (incoming().bookedCount == existing().bookedCount + 1 || incoming().bookedCount == existing().bookedCount - 1))
@@ -468,7 +635,7 @@ service cloud.firestore {
       allow delete: if isValidId(dealId) && isAdmin();
     }
 
-    // 7. Private Client Profiles & CRM (PII Isolated)
+    // 7. Private Client Profiles, Intake Forms & CRM (PII Isolated)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -495,12 +662,12 @@ service cloud.firestore {
         && (
           // Tier 1: Admin CRM update
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'phone', 'notes', 'loyaltyPoints', 'visitCount', 'totalSpentCents', 'updatedAt'
+            'displayName', 'phone', 'notes', 'intakeForm', 'loyaltyPoints', 'visitCount', 'totalSpentCents', 'updatedAt'
           ]))
           ||
-          // Tier 2a: Client self-service profile update
+          // Tier 2a: Client self-service profile & intake form update
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'phone', 'updatedAt'
+            'displayName', 'phone', 'intakeForm', 'updatedAt'
           ]))
           ||
           // Tier 2b: Client loyalty point redemption (strictly decreases balance, >= 0)
@@ -539,15 +706,17 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Admin full schedule management (overrides terminal lock)
+          // Tier 1: Admin full schedule, checkout, tip, package/giftcard & refund management
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'dateStr', 'startTime', 'providerName', 'notes', 'updatedAt'
+            'status', 'dateStr', 'startTime', 'providerName', 'notes',
+            'paymentMethod', 'tipCents', 'packageRedeemedId', 'packageRedeemedTitle',
+            'giftCardCode', 'giftCardAppliedCents', 'pointsRefunded', 'slotLockId', 'updatedAt'
           ]))
           ||
           // Tier 2: Client Reschedule (blocked once completed/cancelled)
           (existing().clientId == request.auth.uid
             && existing().status in ['pending', 'accepted']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['dateStr', 'startTime', 'notes', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['dateStr', 'startTime', 'notes', 'slotLockId', 'updatedAt']))
           ||
           // Tier 2: Client Cancel (blocked once completed/cancelled)
           (existing().clientId == request.auth.uid
@@ -586,7 +755,70 @@ service cloud.firestore {
       allow delete: if isValidId(slotId) && isAdmin();
     }
 
-    // 10. Retail Product Orders
+    // 10. Atomic Double-Booking Slot Locks (No PII)
+    match /slotLocks/{lockId} {
+      allow get: if isVerifiedUser() && isValidId(lockId);
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(lockId)
+        && isValidSlotLock(incoming())
+        && incoming().active == true
+        && incoming().updatedAt == request.time
+        && (incoming().clientId == request.auth.uid || isAdmin());
+      allow update: if isVerifiedUser()
+        && isValidId(lockId)
+        && isValidSlotLock(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          // Claim a previously released lock
+          (existing().active == false
+            && incoming().active == true
+            && (incoming().clientId == request.auth.uid || isAdmin()))
+          ||
+          // Release an active lock by its owner or admin
+          (existing().active == true
+            && incoming().active == false
+            && incoming().appointmentId == existing().appointmentId
+            && incoming().clientId == existing().clientId
+            && (existing().clientId == request.auth.uid || isAdmin()))
+        );
+      allow delete: if isValidId(lockId) && isAdmin();
+    }
+
+    // 11. Waitlist Requests for Fully Booked Days
+    match /waitlist/{waitlistId} {
+      allow get: if isValidId(waitlistId) && isVerifiedUser() && (
+        existing().clientId == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().clientId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(waitlistId)
+        && isValidWaitlistEntry(incoming())
+        && incoming().clientId == request.auth.uid
+        && incoming().status == 'waiting'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(waitlistId)
+        && isValidWaitlistEntry(incoming())
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']))
+          ||
+          (existing().clientId == request.auth.uid
+            && incoming().status == 'dismissed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(waitlistId) && isVerifiedUser() && (
+        existing().clientId == request.auth.uid || isAdmin()
+      );
+    }
+
+    // 12. Retail Product Orders
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isVerifiedUser() && (
         existing().clientId == request.auth.uid || isAdmin()
@@ -608,10 +840,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Admin order fulfillment
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']))
           ||
-          // Tier 2: Client cancel while still placed (terminal states locked)
           (existing().clientId == request.auth.uid
             && existing().status == 'placed'
             && incoming().status == 'cancelled'
@@ -620,7 +850,7 @@ service cloud.firestore {
       allow delete: if isValidId(orderId) && isAdmin();
     }
 
-    // 11. Notifications & Appointment Reminders
+    // 13. Notifications & Appointment Reminders
     match /notifications/{notificationId} {
       allow get: if isValidId(notificationId) && isVerifiedUser() && (
         existing().recipientId == request.auth.uid || isAdmin()
@@ -656,7 +886,7 @@ service cloud.firestore {
       );
     }
 
-    // 12. Client Reviews
+    // 14. Client Reviews & Owner Moderation/Replies
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId) && (existing().visible == true || isAdmin());
       allow list: if existing().visible == true || isAdmin();
@@ -671,12 +901,12 @@ service cloud.firestore {
         && isValidReview(incoming())
         && incoming().clientId == existing().clientId
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['visible'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['visible', 'ownerReply', 'ownerRepliedAt'])
         && isAdmin();
       allow delete: if isValidId(reviewId) && isAdmin();
     }
 
-    // 13. Owner & Provider Time-Off Blocks
+    // 15. Owner & Provider Time-Off Blocks
     match /blockedTimes/{blockId} {
       allow get: if isValidId(blockId) && (existing().active == true || isAdmin());
       allow list: if existing().active == true || isAdmin();
@@ -694,6 +924,147 @@ service cloud.firestore {
         ])
         && isAdmin();
       allow delete: if isValidId(blockId) && isAdmin();
+    }
+
+    // 16. Private Owner-Only Studio Settings (Stylist Commission Splits)
+    match /businessPrivate/{docId} {
+      allow get: if docId == 'commissions' && isAdmin();
+      allow create, update: if isVerifiedUser()
+        && docId == 'commissions'
+        && isValidCommissionConfig(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // 17. Prepaid Service Packages Catalog
+    match /servicePackages/{packageId} {
+      allow get: if isValidId(packageId) && (existing().active == true || isAdmin());
+      allow list: if existing().active == true || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(packageId)
+        && isValidServicePackage(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(packageId)
+        && isValidServicePackage(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'serviceName', 'description', 'totalSessions', 'priceCents',
+          'savingsNote', 'active', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isValidId(packageId) && isAdmin();
+    }
+
+    // 18. Client Prepaid Package Balances (PII Isolated, Admin-Controlled Redemptions)
+    match /clientPackages/{clientPackageId} {
+      allow get: if isValidId(clientPackageId) && isVerifiedUser() && (
+        existing().clientId == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().clientId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(clientPackageId)
+        && isValidClientPackage(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().clientId == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().remainingSessions == incoming().totalSessions
+            && exists(/databases/$(database)/documents/servicePackages/$(incoming().packageId)))
+          || isAdmin()
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(clientPackageId)
+        && isValidClientPackage(incoming())
+        && incoming().clientId == existing().clientId
+        && incoming().packageId == existing().packageId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'remainingSessions', 'status', 'notes', 'updatedAt'
+          ]))
+          ||
+          (existing().clientId == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(clientPackageId) && isAdmin();
+    }
+
+    // 19. Digital Gift Certificates (Balance-Protected)
+    match /giftCards/{giftCardId} {
+      allow get: if isValidId(giftCardId) && isVerifiedUser() && (
+        existing().purchaserUid == request.auth.uid
+        || (('recipientEmail' in existing()) && existing().recipientEmail != '' && existing().recipientEmail == request.auth.token.email)
+        || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().purchaserUid == request.auth.uid
+        || (('recipientEmail' in existing()) && existing().recipientEmail != '' && existing().recipientEmail == request.auth.token.email)
+        || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(giftCardId)
+        && isValidGiftCard(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().purchaserUid == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().balanceCents == incoming().initialBalanceCents)
+          || isAdmin()
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(giftCardId)
+        && isValidGiftCard(incoming())
+        && incoming().code == existing().code
+        && incoming().purchaserUid == existing().purchaserUid
+        && incoming().initialBalanceCents == existing().initialBalanceCents
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'balanceCents', 'status', 'recipientName', 'recipientEmail', 'message', 'updatedAt'
+          ]))
+          ||
+          (existing().purchaserUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(giftCardId) && isAdmin();
+    }
+
+    // 20. Private Timestamped Stylist Formula Logs (Admin Only)
+    match /formulaLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidFormulaLog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidFormulaLog(incoming())
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'serviceName', 'stylistName', 'dateStr', 'formulaText', 'processingNotes', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isValidId(logId) && isAdmin();
     }
   }
 }

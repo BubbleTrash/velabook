@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
+  Gift,
+  Layers,
   Minus,
   Pencil,
   Plus,
@@ -22,6 +24,7 @@ import {
   SERVICE_CATEGORIES,
   ServiceCategory,
   ServiceLocationType,
+  ServicePackage,
   STUDIO_ASSETS,
   StudioClass,
   StudioDeal,
@@ -31,16 +34,24 @@ import {
 import {
   addAdminStaff,
   adjustProductStock,
+  deleteClientPackage,
   deleteDeal,
+  deleteGiftCard,
   deleteProduct,
   deleteService,
+  deleteServicePackage,
   deleteStudioClass,
+  issueClientPackage,
+  issueGiftCard,
   removeAdminStaff,
   saveBusinessConfig,
   saveDeal,
   saveProduct,
   saveService,
+  saveServicePackage,
   saveStudioClass,
+  updateClientPackageAdmin,
+  updateGiftCardAdmin,
   updateOrderStatus,
 } from '../services/studioData';
 import {
@@ -53,7 +64,20 @@ import {
 } from '../utils/scheduling';
 
 export const AdminCatalogViews: React.FC<{ mode: 'services' | 'catalog' }> = ({ mode }) => {
-  const { businessConfig, services, classes, products, deals, orders, showToast } = useStudio();
+  const {
+    user,
+    businessConfig,
+    services,
+    classes,
+    products,
+    deals,
+    orders,
+    clients,
+    servicePackages,
+    clientPackages,
+    giftCards,
+    showToast,
+  } = useStudio();
   const todayStr = toDateStr(new Date());
 
   const studioProviders = useMemo(
@@ -103,6 +127,46 @@ export const AdminCatalogViews: React.FC<{ mode: 'services' | 'catalog' }> = ({ 
   const [dlCode, setDlCode] = useState('SPRING15');
   const [dlCat, setDlCat] = useState('Hair');
   const [dlValidUntil, setDlValidUntil] = useState(addDays(todayStr, 30));
+
+  // Service Package form + inline edit state
+  const [editingPkgId, setEditingPkgId] = useState<string | null>(null);
+  const [pkgTitle, setPkgTitle] = useState('');
+  const [pkgServiceName, setPkgServiceName] = useState('');
+  const [pkgSessions, setPkgSessions] = useState(5);
+  const [pkgPrice, setPkgPrice] = useState('350.00');
+  const [pkgSavings, setPkgSavings] = useState('Save $50');
+  const [pkgDesc, setPkgDesc] = useState('');
+
+  // Quick Issue Package to Client state
+  const [issuePkgId, setIssuePkgId] = useState('');
+  const [issueClientUid, setIssueClientUid] = useState('');
+  const [issueWalkInName, setIssueWalkInName] = useState('');
+
+  // Quick Front-Desk Gift Card issue state
+  const [adminGcAmount, setAdminGcAmount] = useState('100');
+  const [adminGcRecipient, setAdminGcRecipient] = useState('');
+  const [adminGcEmail, setAdminGcEmail] = useState('');
+  const [adminGcMessage, setAdminGcMessage] = useState('');
+
+  const resetPkgForm = () => {
+    setEditingPkgId(null);
+    setPkgTitle('');
+    setPkgServiceName('');
+    setPkgSessions(5);
+    setPkgPrice('350.00');
+    setPkgSavings('Save $50');
+    setPkgDesc('');
+  };
+
+  const startEditPkg = (pk: ServicePackage) => {
+    setEditingPkgId(pk.id);
+    setPkgTitle(pk.title);
+    setPkgServiceName(pk.serviceName);
+    setPkgSessions(pk.totalSessions);
+    setPkgPrice((pk.priceCents / 100).toFixed(2));
+    setPkgSavings(pk.savingsNote);
+    setPkgDesc(pk.description);
+  };
 
   const resetServiceForm = () => {
     setEditingServiceId(null);
@@ -305,6 +369,81 @@ export const AdminCatalogViews: React.FC<{ mode: 'services' | 'catalog' }> = ({ 
       resetDealForm();
     } catch {
       showToast('Could not save deal.', 'error');
+    }
+  };
+
+  const handleSavePkg = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await saveServicePackage(
+        {
+          title: pkgTitle,
+          serviceName: pkgServiceName || services[0]?.name || 'Studio Service',
+          description: pkgDesc,
+          totalSessions: pkgSessions,
+          priceCents: Math.round(parseFloat(pkgPrice || '0') * 100),
+          savingsNote: pkgSavings,
+          active: true,
+        },
+        editingPkgId || undefined
+      );
+      showToast(editingPkgId ? 'Package updated.' : 'Prepaid package published!', 'success');
+      resetPkgForm();
+    } catch {
+      showToast('Could not save prepaid package.', 'error');
+    }
+  };
+
+  const handleIssuePackageToClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const pkg = servicePackages.find((p) => p.id === (issuePkgId || servicePackages[0]?.id));
+    if (!pkg) {
+      showToast('Create a service package first.', 'info');
+      return;
+    }
+    const matchedClient = clients.find((c) => c.uid === issueClientUid);
+    const clientName = matchedClient ? matchedClient.displayName : issueWalkInName.trim();
+    if (!clientName) {
+      showToast('Select a client or enter a walk-in name.', 'error');
+      return;
+    }
+    try {
+      await issueClientPackage({
+        clientId: matchedClient ? matchedClient.uid : 'walk_in',
+        clientName,
+        clientEmail: matchedClient?.email || '',
+        pkg,
+        notes: 'Issued at front desk',
+      });
+      setIssueWalkInName('');
+      showToast(`Activated ${pkg.title} (${pkg.totalSessions} visits) for ${clientName}!`, 'success');
+    } catch {
+      showToast('Could not issue package.', 'error');
+    }
+  };
+
+  const handleIssueAdminGiftCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amountCents = Math.round(parseFloat(adminGcAmount || '0') * 100);
+    if (amountCents < 500 || amountCents > 100000) {
+      showToast('Gift card amount must be between $5 and $1,000.', 'error');
+      return;
+    }
+    try {
+      const { code } = await issueGiftCard({
+        purchaserUid: user?.uid || 'studio_admin',
+        purchaserName: businessConfig.ownerName || 'Studio Front Desk',
+        recipientName: adminGcRecipient,
+        recipientEmail: adminGcEmail,
+        amountCents,
+        message: adminGcMessage,
+      });
+      setAdminGcRecipient('');
+      setAdminGcEmail('');
+      setAdminGcMessage('');
+      showToast(`Active gift card ${code} issued!`, 'success');
+    } catch {
+      showToast('Could not issue gift card.', 'error');
     }
   };
 
@@ -1052,6 +1191,478 @@ export const AdminCatalogViews: React.FC<{ mode: 'services' | 'catalog' }> = ({ 
           ))}
         </div>
       </section>
+
+      {/* Prepaid Service Packages Catalog */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <form
+          onSubmit={(e) => void handleSavePkg(e)}
+          className="lg:col-span-5 bg-white border border-stone-200 rounded-2xl p-5 space-y-3.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-stone-900 inline-flex items-center gap-2">
+              <Layers className="w-4 h-4 text-[#D93848]" />
+              {editingPkgId ? 'Edit Service Package' : 'Create Prepaid Service Package'}
+            </h2>
+            {editingPkgId && (
+              <button
+                type="button"
+                onClick={resetPkgForm}
+                className="text-xs text-stone-500 hover:text-stone-900 inline-flex items-center gap-1"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancel
+              </button>
+            )}
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-stone-600 mb-1">Package Name</label>
+            <input
+              type="text"
+              required
+              maxLength={100}
+              placeholder="e.g. Signature Blowout 5-Pack"
+              value={pkgTitle}
+              onChange={(e) => setPkgTitle(e.target.value)}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-stone-600 mb-1">
+              Included Service
+            </label>
+            <input
+              type="text"
+              list="studio-services-datalist"
+              required
+              maxLength={120}
+              placeholder="e.g. Mid-Length Haircut & Blowout"
+              value={pkgServiceName}
+              onChange={(e) => setPkgServiceName(e.target.value)}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 text-sm"
+            />
+            <datalist id="studio-services-datalist">
+              {services.map((s) => (
+                <option key={s.id} value={s.name} />
+              ))}
+            </datalist>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">Sessions</label>
+              <input
+                type="number"
+                min={2}
+                max={50}
+                required
+                value={pkgSessions}
+                onChange={(e) => setPkgSessions(Number(e.target.value))}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">Price ($)</label>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                required
+                value={pkgPrice}
+                onChange={(e) => setPkgPrice(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">Savings Label</label>
+              <input
+                type="text"
+                maxLength={80}
+                placeholder="Save $50"
+                value={pkgSavings}
+                onChange={(e) => setPkgSavings(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 text-sm"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-stone-600 mb-1">Description</label>
+            <textarea
+              rows={2}
+              maxLength={300}
+              value={pkgDesc}
+              onChange={(e) => setPkgDesc(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-stone-200 text-sm"
+            />
+          </div>
+          <button
+            type="submit"
+            className="w-full min-h-[44px] rounded-xl bg-[#D93848] text-white text-sm font-semibold hover:bg-[#BE2B3B]"
+          >
+            {editingPkgId ? 'Update Package' : 'Publish Package'}
+          </button>
+        </form>
+
+        <div className="lg:col-span-7 space-y-4">
+          <div className="bg-white border border-stone-200 rounded-2xl divide-y divide-stone-100">
+            <div className="p-4">
+              <h2 className="text-sm font-bold text-stone-900">
+                Prepaid Package Offers ({servicePackages.length})
+              </h2>
+            </div>
+            {servicePackages.length === 0 ? (
+              <p className="p-4 text-xs text-stone-500">No prepaid packages published yet.</p>
+            ) : (
+              servicePackages.map((pk) => (
+                <div
+                  key={pk.id}
+                  className={`p-4 flex items-center justify-between gap-3 ${
+                    editingPkgId === pk.id ? 'bg-[#FFF5F5]' : ''
+                  }`}
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-stone-900">
+                      {pk.title}{' '}
+                      {pk.savingsNote && (
+                        <span className="text-xs font-bold text-[#15803D]">· {pk.savingsNote}</span>
+                      )}
+                    </p>
+                    <p className="text-xs text-stone-500 font-mono tabular-nums">
+                      {pk.totalSessions} sessions · {formatCurrency(pk.priceCents)} ·{' '}
+                      {pk.serviceName}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => startEditPkg(pk)}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-stone-200 text-stone-700 hover:bg-stone-50"
+                      aria-label={`Edit ${pk.title}`}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void deleteServicePackage(pk.id).then(() =>
+                          showToast('Package removed.', 'info')
+                        )
+                      }
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
+                      aria-label={`Delete ${pk.title}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Issue Package Directly to Client at Front Desk */}
+          {servicePackages.length > 0 && (
+            <form
+              onSubmit={(e) => void handleIssuePackageToClient(e)}
+              className="bg-white border border-stone-200 rounded-2xl p-4 space-y-3"
+            >
+              <h3 className="text-xs font-bold uppercase tracking-wider text-stone-700">
+                Sell &amp; Activate Package at Front Desk
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <select
+                  value={issuePkgId || servicePackages[0]?.id || ''}
+                  onChange={(e) => setIssuePkgId(e.target.value)}
+                  className="min-h-[40px] px-2.5 rounded-xl border border-stone-200 bg-white text-xs"
+                >
+                  {servicePackages.map((pk) => (
+                    <option key={pk.id} value={pk.id}>
+                      {pk.title} ({pk.totalSessions}×)
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={issueClientUid}
+                  onChange={(e) => setIssueClientUid(e.target.value)}
+                  className="min-h-[40px] px-2.5 rounded-xl border border-stone-200 bg-white text-xs"
+                >
+                  <option value="">Walk-in / Type Name</option>
+                  {clients.map((c) => (
+                    <option key={c.uid} value={c.uid}>
+                      {c.displayName}
+                    </option>
+                  ))}
+                </select>
+                {!issueClientUid ? (
+                  <input
+                    type="text"
+                    placeholder="Client Name"
+                    value={issueWalkInName}
+                    onChange={(e) => setIssueWalkInName(e.target.value)}
+                    className="min-h-[40px] px-3 rounded-xl border border-stone-200 text-xs"
+                  />
+                ) : (
+                  <button
+                    type="submit"
+                    className="min-h-[40px] px-3 rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800"
+                  >
+                    Activate Package
+                  </button>
+                )}
+              </div>
+              {!issueClientUid && (
+                <button
+                  type="submit"
+                  className="min-h-[40px] px-4 rounded-xl bg-stone-900 text-white text-xs font-semibold hover:bg-stone-800"
+                >
+                  Activate for Walk-In Client
+                </button>
+              )}
+            </form>
+          )}
+        </div>
+      </section>
+
+      {/* Client Package Balances Ledger */}
+      <section className="bg-white border border-stone-200 rounded-2xl divide-y divide-stone-100">
+        <div className="p-5 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-bold text-stone-900">
+              Client Package Balances ({clientPackages.length})
+            </h2>
+            <p className="text-xs text-stone-500 mt-0.5">
+              Confirm payment to activate pending requests, or deduct sessions automatically during Appointment Checkout.
+            </p>
+          </div>
+        </div>
+        {clientPackages.length === 0 ? (
+          <p className="p-5 text-sm text-stone-500">No client prepaid packages issued yet.</p>
+        ) : (
+          clientPackages.map((cp) => (
+            <div
+              key={cp.id}
+              className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div>
+                <p className="text-sm font-bold text-stone-900">
+                  {cp.clientName} — {cp.packageTitle}
+                </p>
+                <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+                  <span className="font-mono font-bold text-[#15803D]">
+                    {cp.remainingSessions} / {cp.totalSessions} sessions left
+                  </span>{' '}
+                  · {formatCurrency(cp.priceCents)} · Status:{' '}
+                  <span className="font-semibold capitalize text-stone-900">{cp.status}</span>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {cp.status === 'pending' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void updateClientPackageAdmin(cp, { status: 'active' }).then(() =>
+                        showToast(`Activated ${cp.packageTitle} for ${cp.clientName}!`, 'success')
+                      )
+                    }
+                    className="min-h-[38px] px-3 rounded-lg bg-[#15803D] text-white text-xs font-semibold hover:bg-[#166534]"
+                  >
+                    Confirm Payment &amp; Activate
+                  </button>
+                )}
+                {cp.status === 'active' && (
+                  <div className="inline-flex items-center border border-stone-200 rounded-xl bg-[#FAF9F7]">
+                    <button
+                      type="button"
+                      disabled={cp.remainingSessions <= 0}
+                      onClick={() =>
+                        void updateClientPackageAdmin(cp, {
+                          remainingSessions: cp.remainingSessions - 1,
+                        })
+                      }
+                      className="min-h-[34px] min-w-[34px] flex items-center justify-center text-stone-700 hover:bg-stone-100 rounded-l-xl disabled:opacity-40"
+                      aria-label="Deduct 1 session"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="px-2.5 font-mono text-xs font-semibold tabular-nums">
+                      {cp.remainingSessions}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={cp.remainingSessions >= cp.totalSessions}
+                      onClick={() =>
+                        void updateClientPackageAdmin(cp, {
+                          remainingSessions: cp.remainingSessions + 1,
+                        })
+                      }
+                      className="min-h-[34px] min-w-[34px] flex items-center justify-center text-stone-700 hover:bg-stone-100 rounded-r-xl disabled:opacity-40"
+                      aria-label="Add 1 session"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void deleteClientPackage(cp.id).then(() =>
+                      showToast('Package record deleted.', 'info')
+                    )
+                  }
+                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
+                  aria-label="Delete client package"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </section>
+
+      {/* Digital Gift Certificates Manager */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <form
+          onSubmit={(e) => void handleIssueAdminGiftCard(e)}
+          className="lg:col-span-5 bg-white border border-stone-200 rounded-2xl p-5 space-y-3.5"
+        >
+          <h2 className="text-base font-bold text-stone-900 inline-flex items-center gap-2">
+            <Gift className="w-4 h-4 text-[#D93848]" />
+            Issue Front-Desk Gift Certificate
+          </h2>
+          <p className="text-xs text-stone-500">
+            Instantly creates an active gift code ready to redeem at Checkout.
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">Value ($)</label>
+              <input
+                type="number"
+                min={5}
+                max={1000}
+                step="1"
+                required
+                value={adminGcAmount}
+                onChange={(e) => setAdminGcAmount(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">
+                Recipient Name
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={100}
+                placeholder="e.g. Emily Rose"
+                value={adminGcRecipient}
+                onChange={(e) => setAdminGcRecipient(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 text-sm"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-stone-600 mb-1">
+              Recipient Email (optional)
+            </label>
+            <input
+              type="email"
+              maxLength={120}
+              placeholder="Auto-links to their Profile"
+              value={adminGcEmail}
+              onChange={(e) => setAdminGcEmail(e.target.value)}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-stone-600 mb-1">Note</label>
+            <input
+              type="text"
+              maxLength={300}
+              placeholder="Happy Mother's Day!"
+              value={adminGcMessage}
+              onChange={(e) => setAdminGcMessage(e.target.value)}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 text-sm"
+            />
+          </div>
+          <button
+            type="submit"
+            className="w-full min-h-[44px] rounded-xl bg-stone-900 text-white text-sm font-semibold hover:bg-stone-800"
+          >
+            Issue Active Gift Code
+          </button>
+        </form>
+
+        <div className="lg:col-span-7 bg-white border border-stone-200 rounded-2xl divide-y divide-stone-100">
+          <div className="p-4">
+            <h2 className="text-sm font-bold text-stone-900">
+              Gift Certificates Ledger ({giftCards.length})
+            </h2>
+          </div>
+          {giftCards.length === 0 ? (
+            <p className="p-4 text-xs text-stone-500">No gift certificates created yet.</p>
+          ) : (
+            giftCards.map((gc) => (
+              <div
+                key={gc.id}
+                className="p-4 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-sm font-bold text-stone-900">{gc.code}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void navigator.clipboard
+                          .writeText(gc.code)
+                          .then(() => showToast(`Copied ${gc.code}`, 'success'))
+                          .catch(() => showToast(gc.code, 'info'))
+                      }
+                      className="text-xs text-[#D93848] font-semibold hover:underline inline-flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Copy
+                    </button>
+                  </div>
+                  <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+                    For {gc.recipientName} (from {gc.purchaserName}) ·{' '}
+                    <span className="font-mono font-bold text-[#15803D]">
+                      {formatCurrency(gc.balanceCents)}
+                    </span>{' '}
+                    / {formatCurrency(gc.initialBalanceCents)} ·{' '}
+                    <span className="font-semibold capitalize text-stone-900">{gc.status}</span>
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {gc.status === 'pending' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateGiftCardAdmin(gc, { status: 'active' }).then(() =>
+                          showToast(`Gift certificate ${gc.code} activated!`, 'success')
+                        )
+                      }
+                      className="min-h-[36px] px-3 rounded-lg bg-[#15803D] text-white text-xs font-semibold hover:bg-[#166534]"
+                    >
+                      Confirm &amp; Activate
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void deleteGiftCard(gc.id).then(() =>
+                        showToast('Gift certificate deleted.', 'info')
+                      )
+                    }
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
+                    aria-label={`Delete gift certificate ${gc.code}`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
     </div>
   );
 };
@@ -1074,6 +1685,12 @@ export const AdminSettingsTab: React.FC = () => {
           ? businessConfig.providers
           : [businessConfig.ownerName || 'Owner'],
       bufferMinutes: businessConfig.bufferMinutes ?? 15,
+      paymentLinks: {
+        venmo: businessConfig.paymentLinks?.venmo || '',
+        cashApp: businessConfig.paymentLinks?.cashApp || '',
+        zelle: businessConfig.paymentLinks?.zelle || '',
+        squareUrl: businessConfig.paymentLinks?.squareUrl || '',
+      },
     });
   }, [businessConfig]);
 
@@ -1131,6 +1748,7 @@ export const AdminSettingsTab: React.FC = () => {
         cancellationPolicy: form.cancellationPolicy,
         loyaltyPointsPerDollar: form.loyaltyPointsPerDollar,
         heroImageUrl: form.heroImageUrl,
+        paymentLinks: form.paymentLinks,
       });
       showToast('Studio settings saved live!', 'success');
     } catch {
@@ -1465,6 +2083,92 @@ export const AdminSettingsTab: React.FC = () => {
             onChange={(e) => setForm({ ...form, cancellationPolicy: e.target.value })}
             className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 text-sm"
           />
+        </div>
+
+        {/* Zero-Fee Direct Payment Handles (shown on client Digital Receipts) */}
+        <div className="pt-3 border-t border-stone-100 space-y-3">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-stone-800">
+              Zero-Fee Direct Payment Handles (Optional)
+            </h3>
+            <p className="text-xs text-stone-500 mt-0.5">
+              Appear on client digital receipts so they can pay you directly with $0 booking commission.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">
+                Venmo Handle
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                placeholder="@MaeveStudio"
+                value={form.paymentLinks?.venmo || ''}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    paymentLinks: { ...(form.paymentLinks || {}), venmo: e.target.value },
+                  })
+                }
+                className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">
+                Cash App $Cashtag
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                placeholder="$MaeveStudio"
+                value={form.paymentLinks?.cashApp || ''}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    paymentLinks: { ...(form.paymentLinks || {}), cashApp: e.target.value },
+                  })
+                }
+                className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">
+                Zelle Email or Phone
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                placeholder="hello@maeveandcostudio.com"
+                value={form.paymentLinks?.zelle || ''}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    paymentLinks: { ...(form.paymentLinks || {}), zelle: e.target.value },
+                  })
+                }
+                className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">
+                Square / Card Checkout URL
+              </label>
+              <input
+                type="url"
+                maxLength={240}
+                placeholder="https://square.link/u/..."
+                value={form.paymentLinks?.squareUrl || ''}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    paymentLinks: { ...(form.paymentLinks || {}), squareUrl: e.target.value },
+                  })
+                }
+                className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 text-sm"
+              />
+            </div>
+          </div>
         </div>
 
         <div className="flex justify-end">

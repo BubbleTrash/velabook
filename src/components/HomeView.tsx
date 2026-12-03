@@ -75,11 +75,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return activeServices.filter((s) => s.category === selectedCategory);
   }, [activeServices, selectedCategory]);
 
+  const visibleReviews = useMemo(() => reviews.filter((r) => r.visible), [reviews]);
+
   const averageRating = useMemo(() => {
-    if (reviews.length === 0) return '5.0';
-    const avg = reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length;
+    if (visibleReviews.length === 0) return '5.0';
+    const avg = visibleReviews.reduce((sum, r) => sum + r.rating, 0) / visibleReviews.length;
     return avg.toFixed(1);
-  }, [reviews]);
+  }, [visibleReviews]);
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,7 +167,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
                 {averageRating}
                 <span className="text-stone-500 font-normal">
-                  ({reviews.length} {reviews.length === 1 ? 'review' : 'reviews'})
+                  ({visibleReviews.length} {visibleReviews.length === 1 ? 'review' : 'reviews'})
                 </span>
               </span>
               <span aria-hidden="true" className="text-stone-300">
@@ -512,8 +514,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div>
             <h2 className="text-2xl font-bold tracking-tight text-stone-900">Client Reviews</h2>
             <p className="text-sm text-stone-600 mt-1">
-              {averageRating} average across {reviews.length} verified studio{' '}
-              {reviews.length === 1 ? 'review' : 'reviews'}.
+              {averageRating} average across {visibleReviews.length} verified studio{' '}
+              {visibleReviews.length === 1 ? 'review' : 'reviews'}.
             </p>
           </div>
           <button
@@ -601,13 +603,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </form>
         )}
 
-        {reviews.length === 0 ? (
+        {visibleReviews.length === 0 ? (
           <div className="bg-white border border-stone-200 rounded-2xl p-6 text-center text-sm text-stone-600">
             Be the first client to leave a review for {businessConfig.name}.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {reviews.slice(0, 6).map((rev) => (
+            {visibleReviews.slice(0, 6).map((rev) => (
               <article
                 key={rev.id}
                 className="bg-white border border-stone-200 rounded-2xl p-5 flex flex-col justify-between gap-3"
@@ -624,6 +626,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     ))}
                   </div>
                   <p className="mt-2.5 text-sm text-stone-700 leading-relaxed">{rev.comment}</p>
+                  {rev.ownerReply && (
+                    <div className="mt-3 rounded-xl bg-[#FAF9F7] border border-stone-200 p-3">
+                      <p className="text-[11px] font-semibold text-stone-900">
+                        Response from {businessConfig.name}
+                      </p>
+                      <p className="mt-1 text-xs text-stone-600 leading-relaxed">
+                        {rev.ownerReply}
+                      </p>
+                    </div>
+                  )}
                 </div>
                 <p className="text-xs text-stone-500">
                   <span className="font-medium text-stone-900">{rev.clientName}</span> ·{' '}

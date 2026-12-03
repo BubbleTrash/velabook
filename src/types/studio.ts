@@ -22,6 +22,20 @@ export type ClassCategory =
 export type ProductCategory = 'Hair Care' | 'Skin Care' | 'Styling' | 'Bath & Body' | 'Tools';
 export type AppointmentStatus = 'pending' | 'accepted' | 'completed' | 'cancelled';
 export type OrderStatus = 'placed' | 'ready' | 'completed' | 'cancelled';
+export type PaymentMethod =
+  | 'cash'
+  | 'card'
+  | 'venmo'
+  | 'zelle'
+  | 'cashapp'
+  | 'check'
+  | 'package'
+  | 'giftcard'
+  | 'unpaid';
+export type PackageOrderStatus = 'pending' | 'active' | 'exhausted' | 'cancelled';
+export type GiftCardStatus = 'pending' | 'active' | 'redeemed' | 'cancelled';
+export type WaitlistWindow = 'any' | 'morning' | 'afternoon' | 'evening';
+export type WaitlistStatus = 'waiting' | 'notified' | 'booked' | 'dismissed';
 export type NotificationType =
   | 'booking_confirmed'
   | 'reminder'
@@ -29,6 +43,21 @@ export type NotificationType =
   | 'cancelled'
   | 'order_update'
   | 'deal';
+
+export interface PaymentLinks {
+  venmo?: string;
+  cashApp?: string;
+  zelle?: string;
+  squareUrl?: string;
+}
+
+export interface ClientIntakeForm {
+  hairHistory?: string;
+  allergies?: string;
+  preferences?: string;
+  consentAccepted?: boolean;
+  signedAtStr?: string;
+}
 
 export interface BusinessConfig {
   id: string;
@@ -51,6 +80,7 @@ export interface BusinessConfig {
   cancellationPolicy: string;
   loyaltyPointsPerDollar: number;
   heroImageUrl: string;
+  paymentLinks?: PaymentLinks;
   updatedAt?: Timestamp;
 }
 
@@ -120,6 +150,7 @@ export interface UserProfile {
   email: string;
   phone: string;
   notes: string;
+  intakeForm?: ClientIntakeForm;
   loyaltyPoints: number;
   visitCount: number;
   totalSpentCents: number;
@@ -144,8 +175,17 @@ export interface Appointment {
   priceCents: number;
   discountCents: number;
   pointsRedeemed?: number;
+  pointsRefunded?: boolean;
   promoCode: string;
   finalPriceCents: number;
+  paymentMethod?: PaymentMethod;
+  tipCents?: number;
+  packageRedeemedId?: string;
+  packageRedeemedTitle?: string;
+  giftCardCode?: string;
+  giftCardAppliedCents?: number;
+  slotLockId?: string;
+  recurringGroupId?: string;
   status: AppointmentStatus;
   locationType: ClassLocationType;
   notes: string;
@@ -162,6 +202,23 @@ export interface BookedSlot {
   startTime: string;
   durationMinutes: number;
   active: boolean;
+  updatedAt?: Timestamp;
+}
+
+export interface WaitlistEntry {
+  id: string;
+  clientId: string;
+  clientName: string;
+  clientEmail: string;
+  clientPhone: string;
+  serviceId: string;
+  serviceName: string;
+  providerName: string;
+  dateStr: string;
+  preferredWindow: WaitlistWindow;
+  notes: string;
+  status: WaitlistStatus;
+  createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
 
@@ -206,6 +263,8 @@ export interface StudioReview {
   rating: number;
   comment: string;
   visible: boolean;
+  ownerReply?: string;
+  ownerRepliedAt?: Timestamp;
   createdAt?: Timestamp;
 }
 
@@ -220,8 +279,85 @@ export interface BlockedTime {
   createdAt?: Timestamp;
 }
 
+export interface ServicePackage {
+  id: string;
+  title: string;
+  serviceName: string;
+  description: string;
+  totalSessions: number;
+  priceCents: number;
+  savingsNote: string;
+  active: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface ClientPackage {
+  id: string;
+  clientId: string;
+  clientName: string;
+  clientEmail: string;
+  packageId: string;
+  packageTitle: string;
+  serviceName: string;
+  totalSessions: number;
+  remainingSessions: number;
+  priceCents: number;
+  status: PackageOrderStatus;
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface GiftCard {
+  id: string;
+  code: string;
+  purchaserUid: string;
+  purchaserName: string;
+  recipientName: string;
+  recipientEmail: string;
+  message: string;
+  initialBalanceCents: number;
+  balanceCents: number;
+  status: GiftCardStatus;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface FormulaLog {
+  id: string;
+  clientId: string;
+  clientName: string;
+  appointmentId?: string;
+  serviceName: string;
+  stylistName: string;
+  dateStr: string;
+  formulaText: string;
+  processingNotes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface CommissionConfig {
+  defaultRate: number;
+  rates: Record<string, number>;
+  updatedAt?: Timestamp;
+}
+
 export const LOYALTY_CENTS_PER_POINT = 5; // 100 pts = $5.00 off
 export const MIN_REDEEMABLE_POINTS = 20; // Minimum $1.00 redemption
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  cash: 'Cash',
+  card: 'Card',
+  venmo: 'Venmo',
+  zelle: 'Zelle',
+  cashapp: 'Cash App',
+  check: 'Check',
+  package: 'Prepaid Package',
+  giftcard: 'Gift Card',
+  unpaid: 'Unpaid / Studio Pay',
+};
 
 export interface AdminRecord {
   id: string;
@@ -270,9 +406,7 @@ export const STUDIO_ASSETS = {
   productMask: '/src/assets/images/product_hair_mask_1796169054329.jpg',
 } as const;
 
-export const BOOTSTRAP_OWNER_EMAILS = [
-  'sizemore.adam@gmail.com',
-];
+export const BOOTSTRAP_OWNER_EMAILS = ['sizemore.adam@gmail.com'];
 
 /**
  * Defensive payload sanitizer synchronized with firebase-blueprint.json maxLength limits.
@@ -289,4 +423,14 @@ export function sanitizeId(raw: string): string {
 export function generateDocId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
   return sanitizeId(`${prefix}_${Date.now().toString(36)}_${rand}`);
+}
+
+export function buildSlotLockId(providerName: string, dateStr: string, startTime: string): string {
+  const prov = (providerName || 'stylist')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 32);
+  const dt = dateStr.replace(/[^0-9-]/g, '');
+  const tm = startTime.replace(/[^0-9]/g, '');
+  return sanitizeId(`lock_${prov || 'stylist'}_${dt}_${tm}`);
 }

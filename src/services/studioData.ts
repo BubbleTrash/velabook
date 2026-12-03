@@ -2,6 +2,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -15,18 +16,37 @@ import {
   BusinessConfig,
   CartItem,
   ClassLocationType,
+  ClientIntakeForm,
+  ClientPackage,
+  CommissionConfig,
+  FormulaLog,
+  GiftCard,
+  GiftCardStatus,
   LOYALTY_CENTS_PER_POINT,
   OrderStatus,
+  PackageOrderStatus,
+  PaymentMethod,
   ProductOrder,
   STUDIO_ASSETS,
+  ServicePackage,
   StudioClass,
   StudioDeal,
   StudioProduct,
   StudioService,
+  WaitlistEntry,
+  WaitlistStatus,
+  WaitlistWindow,
+  buildSlotLockId,
   clampStr,
   generateDocId,
 } from '../types/studio';
-import { addDays, formatShortDate, formatTime12h, toDateStr } from '../utils/scheduling';
+import {
+  addDays,
+  formatShortDate,
+  formatTime12h,
+  generateGiftCardCode,
+  toDateStr,
+} from '../utils/scheduling';
 
 export const DEFAULT_BUSINESS_CONFIG: BusinessConfig = {
   id: 'main',
@@ -49,7 +69,25 @@ export const DEFAULT_BUSINESS_CONFIG: BusinessConfig = {
   cancellationPolicy: 'Free cancellation or rescheduling up to 12 hours before your appointment.',
   loyaltyPointsPerDollar: 1,
   heroImageUrl: STUDIO_ASSETS.heroSalon,
+  paymentLinks: {
+    venmo: '',
+    cashApp: '',
+    zelle: '',
+    squareUrl: '',
+  },
 };
+
+function sanitizeIntakeForm(form: ClientIntakeForm): ClientIntakeForm {
+  return {
+    hairHistory: clampStr(form.hairHistory, 500),
+    allergies: clampStr(form.allergies, 400),
+    preferences: clampStr(form.preferences, 400),
+    consentAccepted: Boolean(form.consentAccepted),
+    signedAtStr: form.consentAccepted
+      ? clampStr(form.signedAtStr || toDateStr(new Date()), 20)
+      : '',
+  };
+}
 
 export async function ensureUserProfile(params: {
   uid: string;
@@ -83,14 +121,19 @@ export async function updateClientProfile(params: {
   uid: string;
   displayName: string;
   phone: string;
+  intakeForm?: ClientIntakeForm;
 }): Promise<void> {
   const path = `users/${params.uid}`;
   try {
-    await updateDoc(doc(db, 'users', params.uid), {
+    const payload: Record<string, unknown> = {
       displayName: clampStr(params.displayName, 100) || 'Client',
       phone: clampStr(params.phone, 30),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (params.intakeForm) {
+      payload.intakeForm = sanitizeIntakeForm(params.intakeForm);
+    }
+    await updateDoc(doc(db, 'users', params.uid), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -132,6 +175,13 @@ export async function saveBusinessConfig(
     .slice(0, 15);
   if (cleanProviders.length === 0) cleanProviders.push(owner);
 
+  const paymentLinks = {
+    venmo: clampStr(config.paymentLinks?.venmo, 80),
+    cashApp: clampStr(config.paymentLinks?.cashApp, 80),
+    zelle: clampStr(config.paymentLinks?.zelle, 120),
+    squareUrl: clampStr(config.paymentLinks?.squareUrl, 240),
+  };
+
   try {
     await setDoc(doc(db, 'businessConfig', 'main'), {
       name: clampStr(config.name, 100) || 'My Studio',
@@ -153,6 +203,7 @@ export async function saveBusinessConfig(
       cancellationPolicy: clampStr(config.cancellationPolicy, 300),
       loyaltyPointsPerDollar: Math.max(0, Math.min(100, Number(config.loyaltyPointsPerDollar) || 0)),
       heroImageUrl: clampStr(config.heroImageUrl || STUDIO_ASSETS.heroSalon, 300),
+      paymentLinks,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -196,89 +247,123 @@ export async function bookServiceAppointment(params: {
   const promoDiscountCents = Math.round((priceCents * pct) / 100);
   const afterPromoCents = Math.max(0, priceCents - promoDiscountCents);
 
-  const availablePoints = Math.max(0, Math.floor(params.currentLoyaltyPoints || 0));
-  const requestedPoints = Math.max(0, Math.min(availablePoints, Math.floor(params.pointsToRedeem || 0)));
-  const maxPointsForPrice = Math.floor(afterPromoCents / LOYALTY_CENTS_PER_POINT);
-  const pointsRedeemed = Math.min(requestedPoints, maxPointsForPrice);
-  const loyaltyDiscountCents = pointsRedeemed * LOYALTY_CENTS_PER_POINT;
-
-  const discountCents = Math.min(priceCents, promoDiscountCents + loyaltyDiscountCents);
-  const finalPriceCents = priceCents - discountCents;
-
   const aptId = generateDocId('apt');
   const clientNotifId = generateDocId('ntf');
   const adminNotifId = generateDocId('ntf');
+  const slotLockId = buildSlotLockId(providerName, params.dateStr, params.startTime);
 
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'appointments', aptId), {
-      clientId: params.clientId,
-      clientName: clampStr(params.clientName, 100) || 'Client',
-      clientEmail: clampStr(params.clientEmail, 120),
-      clientPhone: clampStr(params.clientPhone, 30),
-      bookingType: 'service',
-      serviceId: primary.id,
-      serviceIds: chosen.map((s) => s.id),
-      serviceName: combinedName,
-      providerName,
-      dateStr: params.dateStr,
-      startTime: params.startTime,
-      durationMinutes: totalDuration,
-      priceCents,
-      discountCents,
-      pointsRedeemed,
-      promoCode: clampStr(params.promoCode, 24),
-      finalPriceCents,
-      status: 'accepted',
-      locationType: params.locationType,
-      notes: clampStr(params.notes, 400),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await runTransaction(db, async (tx) => {
+      const lockRef = doc(db, 'slotLocks', slotLockId);
+      const lockSnap = await tx.get(lockRef);
+      if (lockSnap.exists() && lockSnap.data().active === true) {
+        throw new Error('SLOT_TAKEN');
+      }
 
-    batch.set(doc(db, 'bookedSlots', aptId), {
-      appointmentId: aptId,
-      clientId: params.clientId,
-      providerName,
-      dateStr: params.dateStr,
-      startTime: params.startTime,
-      durationMinutes: totalDuration,
-      active: true,
-      updatedAt: serverTimestamp(),
-    });
+      let livePoints = Math.max(0, Math.floor(params.currentLoyaltyPoints || 0));
+      const userRef = doc(db, 'users', params.clientId);
+      if ((params.pointsToRedeem || 0) > 0) {
+        const userSnap = await tx.get(userRef);
+        if (userSnap.exists()) {
+          livePoints = Math.max(0, Math.floor(Number(userSnap.data().loyaltyPoints) || 0));
+        } else {
+          livePoints = 0;
+        }
+      }
 
-    if (pointsRedeemed > 0) {
-      batch.update(doc(db, 'users', params.clientId), {
-        loyaltyPoints: availablePoints - pointsRedeemed,
+      const requestedPoints = Math.max(0, Math.min(livePoints, Math.floor(params.pointsToRedeem || 0)));
+      const maxPointsForPrice = Math.floor(afterPromoCents / LOYALTY_CENTS_PER_POINT);
+      const pointsRedeemed = Math.min(requestedPoints, maxPointsForPrice);
+      const loyaltyDiscountCents = pointsRedeemed * LOYALTY_CENTS_PER_POINT;
+
+      const discountCents = Math.min(priceCents, promoDiscountCents + loyaltyDiscountCents);
+      const finalPriceCents = priceCents - discountCents;
+
+      tx.set(lockRef, {
+        appointmentId: aptId,
+        clientId: params.clientId,
+        providerName,
+        dateStr: params.dateStr,
+        startTime: params.startTime,
+        active: true,
         updatedAt: serverTimestamp(),
       });
-    }
 
-    batch.set(doc(db, 'notifications', clientNotifId), {
-      recipientId: params.clientId,
-      title: 'Appointment Confirmed',
-      body: `Your ${combinedName} is booked for ${formatShortDate(params.dateStr)} at ${formatTime12h(params.startTime)} with ${providerName} at ${params.studioName}.${pointsRedeemed > 0 ? ` (${pointsRedeemed} loyalty pts redeemed)` : ''} See you soon!`,
-      type: 'booking_confirmed',
-      relatedId: aptId,
-      read: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      tx.set(doc(db, 'appointments', aptId), {
+        clientId: params.clientId,
+        clientName: clampStr(params.clientName, 100) || 'Client',
+        clientEmail: clampStr(params.clientEmail, 120),
+        clientPhone: clampStr(params.clientPhone, 30),
+        bookingType: 'service',
+        serviceId: primary.id,
+        serviceIds: chosen.map((s) => s.id),
+        serviceName: combinedName,
+        providerName,
+        dateStr: params.dateStr,
+        startTime: params.startTime,
+        durationMinutes: totalDuration,
+        priceCents,
+        discountCents,
+        pointsRedeemed,
+        pointsRefunded: false,
+        promoCode: clampStr(params.promoCode, 24),
+        finalPriceCents,
+        paymentMethod: 'unpaid',
+        tipCents: 0,
+        slotLockId,
+        status: 'accepted',
+        locationType: params.locationType,
+        notes: clampStr(params.notes, 400),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'bookedSlots', aptId), {
+        appointmentId: aptId,
+        clientId: params.clientId,
+        providerName,
+        dateStr: params.dateStr,
+        startTime: params.startTime,
+        durationMinutes: totalDuration,
+        active: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (pointsRedeemed > 0) {
+        tx.update(userRef, {
+          loyaltyPoints: livePoints - pointsRedeemed,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(doc(db, 'notifications', clientNotifId), {
+        recipientId: params.clientId,
+        title: 'Appointment Confirmed',
+        body: `Your ${combinedName} is booked for ${formatShortDate(params.dateStr)} at ${formatTime12h(params.startTime)} with ${providerName} at ${params.studioName}.${pointsRedeemed > 0 ? ` (${pointsRedeemed} loyalty pts redeemed)` : ''} See you soon!`,
+        type: 'booking_confirmed',
+        relatedId: aptId,
+        read: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'notifications', adminNotifId), {
+        recipientId: 'admin',
+        title: 'New Client Booking',
+        body: `${params.clientName} booked ${combinedName} with ${providerName} on ${formatShortDate(params.dateStr)} at ${formatTime12h(params.startTime)}.`,
+        type: 'booking_confirmed',
+        relatedId: aptId,
+        read: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     });
 
-    batch.set(doc(db, 'notifications', adminNotifId), {
-      recipientId: 'admin',
-      title: 'New Client Booking',
-      body: `${params.clientName} booked ${combinedName} with ${providerName} on ${formatShortDate(params.dateStr)} at ${formatTime12h(params.startTime)}.`,
-      type: 'booking_confirmed',
-      relatedId: aptId,
-      read: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
     return aptId;
   } catch (err) {
+    if (err instanceof Error && err.message === 'SLOT_TAKEN') {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.CREATE, `appointments/${aptId}`);
   }
 }
@@ -314,8 +399,11 @@ export async function bookClassReservation(params: {
       priceCents,
       discountCents: 0,
       pointsRedeemed: 0,
+      pointsRefunded: false,
       promoCode: '',
       finalPriceCents: priceCents,
+      paymentMethod: 'unpaid',
+      tipCents: 0,
       status: 'accepted',
       locationType: params.studioClass.locationType,
       notes: `${params.studioClass.category} class reservation`,
@@ -369,6 +457,7 @@ export async function bookClassReservation(params: {
 }
 
 export async function createWalkInAppointment(params: {
+  clientId?: string;
   clientName: string;
   clientEmail: string;
   clientPhone: string;
@@ -377,7 +466,9 @@ export async function createWalkInAppointment(params: {
   dateStr: string;
   startTime: string;
   notes: string;
-}): Promise<string> {
+  repeatEveryWeeks?: number;
+  repeatCount?: number;
+}): Promise<{ ids: string[]; count: number }> {
   const chosen = params.services.slice(0, 10);
   if (chosen.length === 0) throw new Error('At least one service is required.');
   const primary = chosen[0];
@@ -391,50 +482,93 @@ export async function createWalkInAppointment(params: {
     0,
     chosen.reduce((sum, s) => sum + Math.round(s.priceCents), 0)
   );
-  const aptId = generateDocId('wlk');
+  const clientId = params.clientId && params.clientId.trim() ? params.clientId.trim() : 'walk_in';
+
+  const everyWeeks = Math.max(0, Math.min(12, Math.round(params.repeatEveryWeeks || 0)));
+  const count = everyWeeks > 0 ? Math.max(1, Math.min(6, Math.round(params.repeatCount || 1))) : 1;
+  const recurringGroupId = count > 1 ? generateDocId('rec') : '';
+
+  const occurrences = Array.from({ length: count }, (_, idx) => {
+    const occDate = idx === 0 ? params.dateStr : addDays(params.dateStr, idx * everyWeeks * 7);
+    const aptId = generateDocId('wlk');
+    const slotLockId = buildSlotLockId(providerName, occDate, params.startTime);
+    return { aptId, occDate, slotLockId };
+  });
 
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'appointments', aptId), {
-      clientId: 'walk_in',
-      clientName: clampStr(params.clientName, 100) || 'Walk-in Guest',
-      clientEmail: clampStr(params.clientEmail, 120),
-      clientPhone: clampStr(params.clientPhone, 30),
-      bookingType: 'service',
-      serviceId: primary.id,
-      serviceIds: chosen.map((s) => s.id),
-      serviceName: combinedName,
-      providerName,
-      dateStr: params.dateStr,
-      startTime: params.startTime,
-      durationMinutes: totalDuration,
-      priceCents,
-      discountCents: 0,
-      pointsRedeemed: 0,
-      promoCode: '',
-      finalPriceCents: priceCents,
-      status: 'accepted',
-      locationType: 'at_business',
-      notes: clampStr(params.notes, 400),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      // Read all target locks first before any writes
+      for (const occ of occurrences) {
+        const lockSnap = await tx.get(doc(db, 'slotLocks', occ.slotLockId));
+        if (lockSnap.exists() && lockSnap.data().active === true) {
+          throw new Error(`SLOT_TAKEN:${occ.occDate}`);
+        }
+      }
+
+      for (const occ of occurrences) {
+        tx.set(doc(db, 'slotLocks', occ.slotLockId), {
+          appointmentId: occ.aptId,
+          clientId,
+          providerName,
+          dateStr: occ.occDate,
+          startTime: params.startTime,
+          active: true,
+          updatedAt: serverTimestamp(),
+        });
+
+        const aptPayload: Record<string, unknown> = {
+          clientId,
+          clientName: clampStr(params.clientName, 100) || 'Walk-in Guest',
+          clientEmail: clampStr(params.clientEmail, 120),
+          clientPhone: clampStr(params.clientPhone, 30),
+          bookingType: 'service',
+          serviceId: primary.id,
+          serviceIds: chosen.map((s) => s.id),
+          serviceName: combinedName,
+          providerName,
+          dateStr: occ.occDate,
+          startTime: params.startTime,
+          durationMinutes: totalDuration,
+          priceCents,
+          discountCents: 0,
+          pointsRedeemed: 0,
+          pointsRefunded: false,
+          promoCode: '',
+          finalPriceCents: priceCents,
+          paymentMethod: 'unpaid',
+          tipCents: 0,
+          slotLockId: occ.slotLockId,
+          status: 'accepted',
+          locationType: 'at_business',
+          notes: clampStr(params.notes, 400),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (recurringGroupId) {
+          aptPayload.recurringGroupId = recurringGroupId;
+        }
+
+        tx.set(doc(db, 'appointments', occ.aptId), aptPayload);
+
+        tx.set(doc(db, 'bookedSlots', occ.aptId), {
+          appointmentId: occ.aptId,
+          clientId,
+          providerName,
+          dateStr: occ.occDate,
+          startTime: params.startTime,
+          durationMinutes: totalDuration,
+          active: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
 
-    batch.set(doc(db, 'bookedSlots', aptId), {
-      appointmentId: aptId,
-      clientId: 'walk_in',
-      providerName,
-      dateStr: params.dateStr,
-      startTime: params.startTime,
-      durationMinutes: totalDuration,
-      active: true,
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-    return aptId;
+    return { ids: occurrences.map((o) => o.aptId), count };
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `appointments/${aptId}`);
+    if (err instanceof Error && err.message.startsWith('SLOT_TAKEN')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.CREATE, `appointments/${occurrences[0].aptId}`);
   }
 }
 
@@ -445,33 +579,105 @@ export async function rescheduleAppointment(params: {
   notes: string;
 }): Promise<void> {
   const { appointment, newDateStr, newStartTime, notes } = params;
-  const notifId = generateDocId('ntf');
+  const clientNotifId = generateDocId('ntf');
+  const adminNotifId = generateDocId('ntf');
+  const oldLockId =
+    appointment.slotLockId ||
+    buildSlotLockId(appointment.providerName, appointment.dateStr, appointment.startTime);
+  const newLockId = buildSlotLockId(appointment.providerName, newDateStr, newStartTime);
+
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'appointments', appointment.id), {
-      dateStr: newDateStr,
-      startTime: newStartTime,
-      notes: clampStr(notes, 400),
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const oldLockRef = doc(db, 'slotLocks', oldLockId);
+      const newLockRef = doc(db, 'slotLocks', newLockId);
+
+      let oldLockSnap = null;
+      let newLockSnap = null;
+
+      if (appointment.bookingType === 'service') {
+        newLockSnap = await tx.get(newLockRef);
+        if (oldLockId !== newLockId) {
+          oldLockSnap = await tx.get(oldLockRef);
+          if (newLockSnap.exists() && newLockSnap.data().active === true) {
+            throw new Error('SLOT_TAKEN');
+          }
+        }
+      }
+
+      if (appointment.bookingType === 'service') {
+        if (
+          oldLockId !== newLockId &&
+          oldLockSnap &&
+          oldLockSnap.exists() &&
+          oldLockSnap.data().active === true &&
+          oldLockSnap.data().appointmentId === appointment.id
+        ) {
+          tx.update(oldLockRef, {
+            active: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (
+          oldLockId !== newLockId ||
+          !newLockSnap?.exists() ||
+          newLockSnap.data().active !== true
+        ) {
+          tx.set(newLockRef, {
+            appointmentId: appointment.id,
+            clientId: appointment.clientId,
+            providerName: appointment.providerName,
+            dateStr: newDateStr,
+            startTime: newStartTime,
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      tx.update(doc(db, 'appointments', appointment.id), {
+        dateStr: newDateStr,
+        startTime: newStartTime,
+        notes: clampStr(notes, 400),
+        slotLockId: appointment.bookingType === 'service' ? newLockId : appointment.slotLockId || '',
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(doc(db, 'bookedSlots', appointment.id), {
+        dateStr: newDateStr,
+        startTime: newStartTime,
+        active: appointment.bookingType === 'service',
+        updatedAt: serverTimestamp(),
+      });
+
+      if (appointment.clientId !== 'walk_in') {
+        tx.set(doc(db, 'notifications', clientNotifId), {
+          recipientId: appointment.clientId,
+          title: 'Appointment Rescheduled',
+          body: `${appointment.serviceName} moved to ${formatShortDate(newDateStr)} at ${formatTime12h(newStartTime)}.`,
+          type: 'rescheduled',
+          relatedId: appointment.id,
+          read: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(doc(db, 'notifications', adminNotifId), {
+        recipientId: 'admin',
+        title: 'Appointment Rescheduled',
+        body: `${appointment.clientName} moved ${appointment.serviceName} from ${formatShortDate(appointment.dateStr)} ${formatTime12h(appointment.startTime)} to ${formatShortDate(newDateStr)} at ${formatTime12h(newStartTime)}.`,
+        type: 'rescheduled',
+        relatedId: appointment.id,
+        read: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     });
-    batch.update(doc(db, 'bookedSlots', appointment.id), {
-      dateStr: newDateStr,
-      startTime: newStartTime,
-      active: appointment.bookingType === 'service',
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'notifications', notifId), {
-      recipientId: appointment.clientId === 'walk_in' ? 'admin' : appointment.clientId,
-      title: 'Appointment Rescheduled',
-      body: `${appointment.serviceName} moved to ${formatShortDate(newDateStr)} at ${formatTime12h(newStartTime)}.`,
-      type: 'rescheduled',
-      relatedId: appointment.id,
-      read: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
   } catch (err) {
+    if (err instanceof Error && err.message === 'SLOT_TAKEN') {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `appointments/${appointment.id}`);
   }
 }
@@ -480,34 +686,74 @@ export async function cancelAppointment(
   appointment: Appointment,
   matchingClass?: StudioClass
 ): Promise<void> {
-  const notifId = generateDocId('ntf');
+  const clientNotifId = generateDocId('ntf');
+  const adminNotifId = generateDocId('ntf');
+  const lockId =
+    appointment.slotLockId ||
+    buildSlotLockId(appointment.providerName, appointment.dateStr, appointment.startTime);
+
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'appointments', appointment.id), {
-      status: 'cancelled',
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'bookedSlots', appointment.id), {
-      active: false,
-      updatedAt: serverTimestamp(),
-    });
-    if (appointment.bookingType === 'class' && matchingClass && matchingClass.bookedCount > 0) {
-      batch.update(doc(db, 'classes', matchingClass.id), {
-        bookedCount: matchingClass.bookedCount - 1,
+    await runTransaction(db, async (tx) => {
+      const lockRef = doc(db, 'slotLocks', lockId);
+      const lockSnap = appointment.bookingType === 'service' ? await tx.get(lockRef) : null;
+
+      if (
+        lockSnap &&
+        lockSnap.exists() &&
+        lockSnap.data().active === true &&
+        lockSnap.data().appointmentId === appointment.id
+      ) {
+        tx.update(lockRef, {
+          active: false,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.update(doc(db, 'appointments', appointment.id), {
+        status: 'cancelled',
         updatedAt: serverTimestamp(),
       });
-    }
-    batch.set(doc(db, 'notifications', notifId), {
-      recipientId: appointment.clientId === 'walk_in' ? 'admin' : appointment.clientId,
-      title: 'Appointment Cancelled',
-      body: `${appointment.serviceName} on ${formatShortDate(appointment.dateStr)} at ${formatTime12h(appointment.startTime)} has been cancelled.`,
-      type: 'cancelled',
-      relatedId: appointment.id,
-      read: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+
+      tx.update(doc(db, 'bookedSlots', appointment.id), {
+        active: false,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (appointment.bookingType === 'class' && matchingClass && matchingClass.bookedCount > 0) {
+        tx.update(doc(db, 'classes', matchingClass.id), {
+          bookedCount: matchingClass.bookedCount - 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (appointment.clientId !== 'walk_in') {
+        tx.set(doc(db, 'notifications', clientNotifId), {
+          recipientId: appointment.clientId,
+          title: 'Appointment Cancelled',
+          body: `${appointment.serviceName} on ${formatShortDate(appointment.dateStr)} at ${formatTime12h(appointment.startTime)} has been cancelled.`,
+          type: 'cancelled',
+          relatedId: appointment.id,
+          read: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const ptsNote =
+        (appointment.pointsRedeemed || 0) > 0 && !appointment.pointsRefunded
+          ? ` (${appointment.pointsRedeemed} redeemed pts eligible for 1-tap refund in Schedule.)`
+          : '';
+      tx.set(doc(db, 'notifications', adminNotifId), {
+        recipientId: 'admin',
+        title: 'Client Cancelled Booking',
+        body: `${appointment.clientName} cancelled ${appointment.serviceName} on ${formatShortDate(appointment.dateStr)} at ${formatTime12h(appointment.startTime)}.${ptsNote}`,
+        type: 'cancelled',
+        relatedId: appointment.id,
+        read: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     });
-    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `appointments/${appointment.id}`);
   }
@@ -517,81 +763,265 @@ export async function updateAppointmentStatus(params: {
   appointment: Appointment;
   newStatus: AppointmentStatus;
   loyaltyPointsPerDollar: number;
-}): Promise<void> {
-  const { appointment, newStatus, loyaltyPointsPerDollar } = params;
+  paymentMethod?: PaymentMethod;
+  tipCents?: number;
+  clientPackageId?: string;
+  giftCardId?: string;
+  giftCardApplyCents?: number;
+}): Promise<{
+  packageRedeemedTitle?: string;
+  giftCardCode?: string;
+  giftCardAppliedCents?: number;
+}> {
+  const {
+    appointment,
+    newStatus,
+    loyaltyPointsPerDollar,
+    paymentMethod,
+    tipCents,
+    clientPackageId,
+    giftCardId,
+    giftCardApplyCents,
+  } = params;
   const notifId = generateDocId('ntf');
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'appointments', appointment.id), {
-      status: newStatus,
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'bookedSlots', appointment.id), {
-      active: newStatus === 'pending' || newStatus === 'accepted',
-      updatedAt: serverTimestamp(),
-    });
+  const lockId =
+    appointment.slotLockId ||
+    buildSlotLockId(appointment.providerName, appointment.dateStr, appointment.startTime);
 
-    if (appointment.clientId !== 'walk_in') {
-      batch.set(doc(db, 'notifications', notifId), {
-        recipientId: appointment.clientId,
-        title:
-          newStatus === 'completed'
-            ? 'Thanks for Visiting!'
-            : newStatus === 'accepted'
-              ? 'Appointment Accepted'
-              : newStatus === 'cancelled'
-                ? 'Appointment Cancelled'
-                : 'Appointment Updated',
-        body:
-          newStatus === 'completed'
-            ? `Your ${appointment.serviceName} appointment is complete. Loyalty points have been added to your profile!`
-            : `Your ${appointment.serviceName} on ${formatShortDate(appointment.dateStr)} is now ${newStatus}.`,
-        type: newStatus === 'cancelled' ? 'cancelled' : 'booking_confirmed',
-        relatedId: appointment.id,
-        read: false,
-        createdAt: serverTimestamp(),
+  const shouldAwardCompletion =
+    newStatus === 'completed' &&
+    appointment.status !== 'completed' &&
+    appointment.clientId !== 'walk_in';
+
+  const shouldAutoRefundPoints =
+    newStatus === 'cancelled' &&
+    appointment.status !== 'cancelled' &&
+    (appointment.pointsRedeemed || 0) > 0 &&
+    !appointment.pointsRefunded &&
+    appointment.clientId !== 'walk_in';
+
+  const shouldRedeemPackage =
+    newStatus === 'completed' &&
+    appointment.status !== 'completed' &&
+    Boolean(clientPackageId);
+
+  const shouldRedeemGiftCard =
+    newStatus === 'completed' &&
+    appointment.status !== 'completed' &&
+    Boolean(giftCardId) &&
+    (giftCardApplyCents || 0) > 0;
+
+  let redeemedResult: {
+    packageRedeemedTitle?: string;
+    giftCardCode?: string;
+    giftCardAppliedCents?: number;
+  } = {};
+
+  try {
+    await runTransaction(db, async (tx) => {
+      // ALL READS STRICTLY BEFORE ANY WRITES
+      const lockRef = doc(db, 'slotLocks', lockId);
+      const lockSnap =
+        appointment.bookingType === 'service' &&
+        (newStatus === 'completed' || newStatus === 'cancelled')
+          ? await tx.get(lockRef)
+          : null;
+
+      const userRef = doc(db, 'users', appointment.clientId);
+      const userSnap =
+        shouldAwardCompletion || shouldAutoRefundPoints ? await tx.get(userRef) : null;
+
+      const pkgRef = clientPackageId ? doc(db, 'clientPackages', clientPackageId) : null;
+      const pkgSnap = shouldRedeemPackage && pkgRef ? await tx.get(pkgRef) : null;
+
+      const gcRef = giftCardId ? doc(db, 'giftCards', giftCardId) : null;
+      const gcSnap = shouldRedeemGiftCard && gcRef ? await tx.get(gcRef) : null;
+
+      let appliedPkgTitle = '';
+      let appliedGcCode = '';
+      let appliedGcCents = 0;
+
+      if (shouldRedeemPackage && pkgRef && pkgSnap?.exists()) {
+        const pkgData = pkgSnap.data();
+        const rem = Math.max(0, Number(pkgData.remainingSessions) || 0);
+        if (pkgData.status !== 'active' || rem <= 0) {
+          throw new Error('PACKAGE_EXHAUSTED');
+        }
+        const nextRem = rem - 1;
+        appliedPkgTitle = clampStr(String(pkgData.packageTitle || 'Service Package'), 120);
+        tx.update(pkgRef, {
+          remainingSessions: nextRem,
+          status: nextRem === 0 ? 'exhausted' : 'active',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (shouldRedeemGiftCard && gcRef && gcSnap?.exists()) {
+        const gcData = gcSnap.data();
+        const bal = Math.max(0, Number(gcData.balanceCents) || 0);
+        if (gcData.status !== 'active' || bal <= 0) {
+          throw new Error('GIFTCARD_UNAVAILABLE');
+        }
+        appliedGcCents = Math.min(bal, Math.max(0, Math.round(giftCardApplyCents || 0)));
+        appliedGcCode = clampStr(String(gcData.code || ''), 32);
+        if (appliedGcCents > 0) {
+          const nextBal = bal - appliedGcCents;
+          tx.update(gcRef, {
+            balanceCents: nextBal,
+            status: nextBal === 0 ? 'redeemed' : 'active',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (
+        lockSnap &&
+        lockSnap.exists() &&
+        lockSnap.data().active === true &&
+        lockSnap.data().appointmentId === appointment.id
+      ) {
+        tx.update(lockRef, {
+          active: false,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const aptUpdates: Record<string, unknown> = {
+        status: newStatus,
+        updatedAt: serverTimestamp(),
+      };
+      if (paymentMethod !== undefined) {
+        aptUpdates.paymentMethod = paymentMethod;
+      }
+      if (tipCents !== undefined) {
+        aptUpdates.tipCents = Math.max(0, Math.min(500000, Math.round(tipCents)));
+      }
+      if (appliedPkgTitle && clientPackageId) {
+        aptUpdates.packageRedeemedId = clientPackageId;
+        aptUpdates.packageRedeemedTitle = appliedPkgTitle;
+        redeemedResult.packageRedeemedTitle = appliedPkgTitle;
+      }
+      if (appliedGcCents > 0 && appliedGcCode) {
+        aptUpdates.giftCardCode = appliedGcCode;
+        aptUpdates.giftCardAppliedCents = appliedGcCents;
+        redeemedResult.giftCardCode = appliedGcCode;
+        redeemedResult.giftCardAppliedCents = appliedGcCents;
+      }
+      if (shouldAutoRefundPoints && userSnap?.exists()) {
+        aptUpdates.pointsRefunded = true;
+      }
+
+      tx.update(doc(db, 'appointments', appointment.id), aptUpdates);
+
+      tx.update(doc(db, 'bookedSlots', appointment.id), {
+        active:
+          appointment.bookingType === 'service' &&
+          (newStatus === 'pending' || newStatus === 'accepted'),
         updatedAt: serverTimestamp(),
       });
-    }
-    await batch.commit();
 
-    // Award loyalty points and update CRM stats when transitioning to completed
-    if (
-      newStatus === 'completed' &&
-      appointment.status !== 'completed' &&
-      appointment.clientId !== 'walk_in'
-    ) {
-      const userRef = doc(db, 'users', appointment.clientId);
-      const userSnap = await getDoc(userRef);
-      if (userSnap.exists()) {
+      if (shouldAwardCompletion && userSnap?.exists()) {
         const u = userSnap.data();
         const earnedPts = Math.round((appointment.finalPriceCents / 100) * loyaltyPointsPerDollar);
-        await updateDoc(userRef, {
+        tx.update(userRef, {
           loyaltyPoints: (Number(u.loyaltyPoints) || 0) + earnedPts,
           visitCount: (Number(u.visitCount) || 0) + 1,
           totalSpentCents: (Number(u.totalSpentCents) || 0) + appointment.finalPriceCents,
           updatedAt: serverTimestamp(),
         });
       }
-    }
 
-    // If owner cancels an appointment where client redeemed loyalty points, refund them automatically
-    if (
-      newStatus === 'cancelled' &&
-      appointment.status !== 'cancelled' &&
-      (appointment.pointsRedeemed || 0) > 0 &&
-      appointment.clientId !== 'walk_in'
-    ) {
-      const userRef = doc(db, 'users', appointment.clientId);
-      const userSnap = await getDoc(userRef);
-      if (userSnap.exists()) {
+      if (shouldAutoRefundPoints && userSnap?.exists()) {
         const u = userSnap.data();
-        await updateDoc(userRef, {
+        tx.update(userRef, {
           loyaltyPoints: (Number(u.loyaltyPoints) || 0) + (appointment.pointsRedeemed || 0),
           updatedAt: serverTimestamp(),
         });
       }
+
+      if (appointment.clientId !== 'walk_in') {
+        const earnedPts = Math.round((appointment.finalPriceCents / 100) * loyaltyPointsPerDollar);
+        const creditNote = appliedPkgTitle
+          ? ` (1 session deducted from ${appliedPkgTitle})`
+          : appliedGcCents > 0
+            ? ` ($${(appliedGcCents / 100).toFixed(2)} applied from gift card ${appliedGcCode})`
+            : '';
+        tx.set(doc(db, 'notifications', notifId), {
+          recipientId: appointment.clientId,
+          title:
+            newStatus === 'completed'
+              ? 'Thanks for Visiting!'
+              : newStatus === 'accepted'
+                ? 'Appointment Accepted'
+                : newStatus === 'cancelled'
+                  ? 'Appointment Cancelled'
+                  : 'Appointment Updated',
+          body:
+            newStatus === 'completed'
+              ? `Your ${appointment.serviceName} appointment is complete.${creditNote}${earnedPts > 0 ? ` +${earnedPts} loyalty points added!` : ''}`
+              : newStatus === 'cancelled' && shouldAutoRefundPoints
+                ? `Your ${appointment.serviceName} on ${formatShortDate(appointment.dateStr)} was cancelled and ${appointment.pointsRedeemed} loyalty points were refunded.`
+                : `Your ${appointment.serviceName} on ${formatShortDate(appointment.dateStr)} is now ${newStatus}.`,
+          type: newStatus === 'cancelled' ? 'cancelled' : 'booking_confirmed',
+          relatedId: appointment.id,
+          read: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    return redeemedResult;
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message === 'PACKAGE_EXHAUSTED' || err.message === 'GIFTCARD_UNAVAILABLE')
+    ) {
+      throw err;
     }
+    handleFirestoreError(err, OperationType.UPDATE, `appointments/${appointment.id}`);
+  }
+}
+
+export async function refundAppointmentPoints(appointment: Appointment): Promise<void> {
+  const pts = Math.max(0, Math.round(appointment.pointsRedeemed || 0));
+  if (pts <= 0 || appointment.pointsRefunded || appointment.clientId === 'walk_in') {
+    return;
+  }
+  const notifId = generateDocId('ntf');
+  try {
+    await runTransaction(db, async (tx) => {
+      const aptRef = doc(db, 'appointments', appointment.id);
+      const userRef = doc(db, 'users', appointment.clientId);
+      const [aptSnap, userSnap] = await Promise.all([tx.get(aptRef), tx.get(userRef)]);
+      if (!aptSnap.exists() || aptSnap.data().pointsRefunded === true) {
+        return;
+      }
+
+      tx.update(aptRef, {
+        pointsRefunded: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (userSnap.exists()) {
+        const currentPts = Number(userSnap.data().loyaltyPoints) || 0;
+        tx.update(userRef, {
+          loyaltyPoints: currentPts + pts,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(doc(db, 'notifications', notifId), {
+        recipientId: appointment.clientId,
+        title: 'Loyalty Points Refunded',
+        body: `${pts} loyalty points from your cancelled ${appointment.serviceName} appointment have been returned to your account.`,
+        type: 'booking_confirmed',
+        relatedId: appointment.id,
+        read: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `appointments/${appointment.id}`);
   }
@@ -657,6 +1087,31 @@ export async function placeProductOrder(params: {
   }
 }
 
+export async function cancelProductOrder(order: ProductOrder): Promise<void> {
+  if (order.status !== 'placed') return;
+  const adminNotifId = generateDocId('ntf');
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'orders', order.id), {
+      status: 'cancelled',
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', adminNotifId), {
+      recipientId: 'admin',
+      title: 'Product Order Cancelled',
+      body: `${order.clientName} cancelled their $${(order.totalCents / 100).toFixed(2)} product order.`,
+      type: 'cancelled',
+      relatedId: order.id,
+      read: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+  }
+}
+
 export async function updateOrderStatus(
   order: ProductOrder,
   status: OrderStatus
@@ -711,6 +1166,96 @@ export async function adjustProductStock(productId: string, nextStock: number): 
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `products/${productId}`);
+  }
+}
+
+// =========================================================================
+// Waitlist Management
+// =========================================================================
+
+export async function joinWaitlist(params: {
+  clientId: string;
+  clientName: string;
+  clientEmail: string;
+  clientPhone: string;
+  serviceId: string;
+  serviceName: string;
+  providerName: string;
+  dateStr: string;
+  preferredWindow: WaitlistWindow;
+  notes?: string;
+}): Promise<string> {
+  const waitlistId = generateDocId('wtl');
+  const adminNotifId = generateDocId('ntf');
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'waitlist', waitlistId), {
+      clientId: params.clientId,
+      clientName: clampStr(params.clientName, 100) || 'Client',
+      clientEmail: clampStr(params.clientEmail, 120),
+      clientPhone: clampStr(params.clientPhone, 30),
+      serviceId: params.serviceId,
+      serviceName: clampStr(params.serviceName, 240) || 'Service',
+      providerName: clampStr(params.providerName, 80) || 'Stylist',
+      dateStr: params.dateStr,
+      preferredWindow: params.preferredWindow,
+      notes: clampStr(params.notes, 300),
+      status: 'waiting',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', adminNotifId), {
+      recipientId: 'admin',
+      title: 'New Waitlist Request',
+      body: `${params.clientName} joined the waitlist for ${params.serviceName} on ${formatShortDate(params.dateStr)} (${params.preferredWindow}).`,
+      type: 'reminder',
+      relatedId: waitlistId,
+      read: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return waitlistId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `waitlist/${waitlistId}`);
+  }
+}
+
+export async function updateWaitlistStatus(
+  entry: WaitlistEntry,
+  status: WaitlistStatus,
+  studioName: string
+): Promise<void> {
+  const notifId = generateDocId('ntf');
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'waitlist', entry.id), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    if (status === 'notified' && entry.clientId !== 'walk_in') {
+      batch.set(doc(db, 'notifications', notifId), {
+        recipientId: entry.clientId,
+        title: 'Spot Opened Up!',
+        body: `Good news from ${studioName}! An opening appeared on ${formatShortDate(entry.dateStr)} for ${entry.serviceName} with ${entry.providerName}. Book now to claim it.`,
+        type: 'reminder',
+        relatedId: entry.id,
+        read: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `waitlist/${entry.id}`);
+  }
+}
+
+export async function deleteWaitlistEntry(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'waitlist', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `waitlist/${id}`);
   }
 }
 
@@ -782,6 +1327,35 @@ export async function submitReview(params: {
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `reviews/${reviewId}`);
+  }
+}
+
+export async function moderateReview(
+  reviewId: string,
+  params: { visible: boolean; ownerReply?: string }
+): Promise<void> {
+  try {
+    const payload: Record<string, unknown> = {
+      visible: Boolean(params.visible),
+    };
+    if (params.ownerReply !== undefined) {
+      const cleanReply = clampStr(params.ownerReply, 500);
+      payload.ownerReply = cleanReply;
+      if (cleanReply) {
+        payload.ownerRepliedAt = serverTimestamp();
+      }
+    }
+    await updateDoc(doc(db, 'reviews', reviewId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `reviews/${reviewId}`);
+  }
+}
+
+export async function deleteReview(reviewId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'reviews', reviewId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `reviews/${reviewId}`);
   }
 }
 
@@ -996,6 +1570,385 @@ export async function removeAdminStaff(uid: string): Promise<void> {
   }
 }
 
+// =========================================================================
+// Service Packages, Client Balances, Digital Gift Cards, Formulas & Commissions
+// =========================================================================
+
+export async function saveServicePackage(
+  pkg: Omit<ServicePackage, 'id' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || generateDocId('pkg');
+  const path = `servicePackages/${id}`;
+  try {
+    const base = {
+      title: clampStr(pkg.title, 100) || 'Service Package',
+      serviceName: clampStr(pkg.serviceName, 120) || 'Studio Service',
+      description: clampStr(pkg.description, 300),
+      totalSessions: Math.max(2, Math.min(50, Math.round(pkg.totalSessions))),
+      priceCents: Math.max(0, Math.min(1000000, Math.round(pkg.priceCents))),
+      savingsNote: clampStr(pkg.savingsNote, 80),
+      active: Boolean(pkg.active),
+      updatedAt: serverTimestamp(),
+    };
+    if (existingId) {
+      await updateDoc(doc(db, 'servicePackages', id), base);
+    } else {
+      await setDoc(doc(db, 'servicePackages', id), { ...base, createdAt: serverTimestamp() });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteServicePackage(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'servicePackages', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `servicePackages/${id}`);
+  }
+}
+
+export async function requestClientPackage(params: {
+  clientId: string;
+  clientName: string;
+  clientEmail: string;
+  pkg: ServicePackage;
+  notes?: string;
+}): Promise<string> {
+  const id = generateDocId('cpkg');
+  const adminNotifId = generateDocId('ntf');
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'clientPackages', id), {
+      clientId: params.clientId,
+      clientName: clampStr(params.clientName, 100) || 'Client',
+      clientEmail: clampStr(params.clientEmail, 120),
+      packageId: params.pkg.id,
+      packageTitle: clampStr(params.pkg.title, 100),
+      serviceName: clampStr(params.pkg.serviceName, 120),
+      totalSessions: Math.max(1, Math.min(50, Math.round(params.pkg.totalSessions))),
+      remainingSessions: Math.max(1, Math.min(50, Math.round(params.pkg.totalSessions))),
+      priceCents: Math.max(0, Math.round(params.pkg.priceCents)),
+      status: 'pending',
+      notes: clampStr(params.notes, 300),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', adminNotifId), {
+      recipientId: 'admin',
+      title: 'New Package Request',
+      body: `${params.clientName} requested ${params.pkg.title} ($${(params.pkg.priceCents / 100).toFixed(2)}). Confirm payment to activate sessions.`,
+      type: 'order_update',
+      relatedId: id,
+      read: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `clientPackages/${id}`);
+  }
+}
+
+export async function issueClientPackage(params: {
+  clientId: string;
+  clientName: string;
+  clientEmail: string;
+  pkg: ServicePackage;
+  notes?: string;
+}): Promise<string> {
+  const id = generateDocId('cpkg');
+  const clientNotifId = generateDocId('ntf');
+  const cleanClientId = params.clientId.trim() || 'walk_in';
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'clientPackages', id), {
+      clientId: cleanClientId,
+      clientName: clampStr(params.clientName, 100) || 'Client',
+      clientEmail: clampStr(params.clientEmail, 120),
+      packageId: params.pkg.id,
+      packageTitle: clampStr(params.pkg.title, 100),
+      serviceName: clampStr(params.pkg.serviceName, 120),
+      totalSessions: Math.max(1, Math.min(50, Math.round(params.pkg.totalSessions))),
+      remainingSessions: Math.max(1, Math.min(50, Math.round(params.pkg.totalSessions))),
+      priceCents: Math.max(0, Math.round(params.pkg.priceCents)),
+      status: 'active',
+      notes: clampStr(params.notes, 300),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    if (cleanClientId !== 'walk_in') {
+      batch.set(doc(db, 'notifications', clientNotifId), {
+        recipientId: cleanClientId,
+        title: 'Prepaid Package Activated',
+        body: `Your ${params.pkg.title} (${params.pkg.totalSessions} sessions) is active on your profile!`,
+        type: 'booking_confirmed',
+        relatedId: id,
+        read: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `clientPackages/${id}`);
+  }
+}
+
+export async function updateClientPackageAdmin(
+  cp: ClientPackage,
+  updates: { status?: PackageOrderStatus; remainingSessions?: number; notes?: string }
+): Promise<void> {
+  const notifId = generateDocId('ntf');
+  try {
+    const nextRemaining =
+      updates.remainingSessions !== undefined
+        ? Math.max(0, Math.min(cp.totalSessions, Math.round(updates.remainingSessions)))
+        : cp.remainingSessions;
+    const nextStatus: PackageOrderStatus =
+      updates.status ?? (nextRemaining === 0 && cp.status === 'active' ? 'exhausted' : cp.status);
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'clientPackages', cp.id), {
+      remainingSessions: nextRemaining,
+      status: nextStatus,
+      notes: updates.notes !== undefined ? clampStr(updates.notes, 300) : cp.notes,
+      updatedAt: serverTimestamp(),
+    });
+    if (nextStatus === 'active' && cp.status === 'pending' && cp.clientId !== 'walk_in') {
+      batch.set(doc(db, 'notifications', notifId), {
+        recipientId: cp.clientId,
+        title: 'Prepaid Package Activated',
+        body: `Payment confirmed! Your ${cp.packageTitle} (${nextRemaining} sessions) is now active.`,
+        type: 'booking_confirmed',
+        relatedId: cp.id,
+        read: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `clientPackages/${cp.id}`);
+  }
+}
+
+export async function cancelPendingClientPackage(cpId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'clientPackages', cpId), {
+      status: 'cancelled',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `clientPackages/${cpId}`);
+  }
+}
+
+export async function deleteClientPackage(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'clientPackages', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `clientPackages/${id}`);
+  }
+}
+
+export async function requestGiftCard(params: {
+  purchaserUid: string;
+  purchaserName: string;
+  recipientName: string;
+  recipientEmail: string;
+  amountCents: number;
+  message: string;
+}): Promise<{ id: string; code: string }> {
+  const id = generateDocId('gc');
+  const code = generateGiftCardCode();
+  const amount = Math.max(500, Math.min(100000, Math.round(params.amountCents)));
+  const adminNotifId = generateDocId('ntf');
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'giftCards', id), {
+      code,
+      purchaserUid: params.purchaserUid,
+      purchaserName: clampStr(params.purchaserName, 100) || 'Client',
+      recipientName: clampStr(params.recipientName, 100) || 'Recipient',
+      recipientEmail: clampStr(params.recipientEmail, 120).toLowerCase(),
+      message: clampStr(params.message, 300),
+      initialBalanceCents: amount,
+      balanceCents: amount,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', adminNotifId), {
+      recipientId: 'admin',
+      title: 'New Gift Certificate Request',
+      body: `${params.purchaserName} requested a $${(amount / 100).toFixed(2)} gift card (${code}) for ${params.recipientName}. Confirm payment to activate.`,
+      type: 'order_update',
+      relatedId: id,
+      read: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return { id, code };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `giftCards/${id}`);
+  }
+}
+
+export async function issueGiftCard(params: {
+  purchaserUid: string;
+  purchaserName: string;
+  recipientName: string;
+  recipientEmail: string;
+  amountCents: number;
+  message: string;
+}): Promise<{ id: string; code: string }> {
+  const id = generateDocId('gc');
+  const code = generateGiftCardCode();
+  const amount = Math.max(500, Math.min(100000, Math.round(params.amountCents)));
+  try {
+    await setDoc(doc(db, 'giftCards', id), {
+      code,
+      purchaserUid: params.purchaserUid || 'studio_admin',
+      purchaserName: clampStr(params.purchaserName, 100) || 'Studio Front Desk',
+      recipientName: clampStr(params.recipientName, 100) || 'Recipient',
+      recipientEmail: clampStr(params.recipientEmail, 120).toLowerCase(),
+      message: clampStr(params.message, 300),
+      initialBalanceCents: amount,
+      balanceCents: amount,
+      status: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { id, code };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `giftCards/${id}`);
+  }
+}
+
+export async function updateGiftCardAdmin(
+  gc: GiftCard,
+  updates: { status?: GiftCardStatus; balanceCents?: number }
+): Promise<void> {
+  const notifId = generateDocId('ntf');
+  try {
+    const nextBalance =
+      updates.balanceCents !== undefined
+        ? Math.max(0, Math.min(gc.initialBalanceCents, Math.round(updates.balanceCents)))
+        : gc.balanceCents;
+    const nextStatus: GiftCardStatus =
+      updates.status ?? (nextBalance === 0 && gc.status === 'active' ? 'redeemed' : gc.status);
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'giftCards', gc.id), {
+      balanceCents: nextBalance,
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+    if (nextStatus === 'active' && gc.status === 'pending' && gc.purchaserUid !== 'studio_admin') {
+      batch.set(doc(db, 'notifications', notifId), {
+        recipientId: gc.purchaserUid,
+        title: 'Gift Certificate Activated',
+        body: `Gift card ${gc.code} ($${(nextBalance / 100).toFixed(2)}) for ${gc.recipientName} is now active and ready to share!`,
+        type: 'booking_confirmed',
+        relatedId: gc.id,
+        read: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `giftCards/${gc.id}`);
+  }
+}
+
+export async function cancelPendingGiftCard(gcId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'giftCards', gcId), {
+      status: 'cancelled',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `giftCards/${gcId}`);
+  }
+}
+
+export async function deleteGiftCard(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'giftCards', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `giftCards/${id}`);
+  }
+}
+
+export async function saveFormulaLog(
+  log: Omit<FormulaLog, 'id' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || generateDocId('fml');
+  const path = `formulaLogs/${id}`;
+  try {
+    const base = {
+      serviceName: clampStr(log.serviceName, 120) || 'Color / Treatment',
+      stylistName: clampStr(log.stylistName, 80) || 'Stylist',
+      dateStr: log.dateStr,
+      formulaText: clampStr(log.formulaText, 600),
+      processingNotes: clampStr(log.processingNotes, 400),
+      updatedAt: serverTimestamp(),
+    };
+    if (existingId) {
+      await updateDoc(doc(db, 'formulaLogs', id), base);
+    } else {
+      await setDoc(doc(db, 'formulaLogs', id), {
+        ...base,
+        clientId: log.clientId.trim() || 'walk_in',
+        clientName: clampStr(log.clientName, 100) || 'Client',
+        ...(log.appointmentId ? { appointmentId: clampStr(log.appointmentId, 128) } : {}),
+        createdAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteFormulaLog(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'formulaLogs', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `formulaLogs/${id}`);
+  }
+}
+
+export async function saveCommissionConfig(
+  config: Omit<CommissionConfig, 'updatedAt'>
+): Promise<void> {
+  const path = 'businessPrivate/commissions';
+  const cleanRates: Record<string, number> = {};
+  const entries = Object.entries(config.rates || {}).slice(0, 20);
+  for (const [name, rate] of entries) {
+    const cleanName = clampStr(name, 80);
+    if (!cleanName) continue;
+    cleanRates[cleanName] = Math.max(0, Math.min(100, Math.round(Number(rate) || 0)));
+  }
+  try {
+    await setDoc(doc(db, 'businessPrivate', 'commissions'), {
+      defaultRate: Math.max(0, Math.min(100, Math.round(Number(config.defaultRate) || 50))),
+      rates: cleanRates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
 export async function seedStarterStudioData(ownerDisplayName: string): Promise<void> {
   const todayStr = toDateStr(new Date());
   const nextWeekStr = addDays(todayStr, 30);
@@ -1024,6 +1977,12 @@ export async function seedStarterStudioData(ownerDisplayName: string): Promise<v
       cancellationPolicy: DEFAULT_BUSINESS_CONFIG.cancellationPolicy,
       loyaltyPointsPerDollar: DEFAULT_BUSINESS_CONFIG.loyaltyPointsPerDollar,
       heroImageUrl: STUDIO_ASSETS.heroSalon,
+      paymentLinks: {
+        venmo: '',
+        cashApp: '',
+        zelle: '',
+        squareUrl: '',
+      },
       updatedAt: serverTimestamp(),
     });
 
@@ -1249,6 +2208,38 @@ export async function seedStarterStudioData(ownerDisplayName: string): Promise<v
     for (const c of starterClasses) {
       const { id, ...rest } = c;
       batch.set(doc(db, 'classes', id), {
+        ...rest,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const starterPackages: Omit<ServicePackage, 'createdAt' | 'updatedAt'>[] = [
+      {
+        id: 'pkg_blowout_5',
+        title: 'Signature Blowout 5-Pack',
+        serviceName: 'Mid-Length / Long Haircut & Style',
+        description: 'Prepay for 5 studio blowouts or cuts and redeem seamlessly at checkout.',
+        totalSessions: 5,
+        priceCents: 36000,
+        savingsNote: 'Save $65',
+        active: true,
+      },
+      {
+        id: 'pkg_glow_facial_3',
+        title: 'Seasonal Glow Facial 3-Pack',
+        serviceName: 'Hydrating Botanical Glow Facial',
+        description: 'Three 60-minute botanical glow facials with priority booking.',
+        totalSessions: 3,
+        priceCents: 29500,
+        savingsNote: 'Save $50',
+        active: true,
+      },
+    ];
+
+    for (const pk of starterPackages) {
+      const { id, ...rest } = pk;
+      batch.set(doc(db, 'servicePackages', id), {
         ...rest,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
