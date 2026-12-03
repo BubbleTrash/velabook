@@ -1,0 +1,6 @@
+{
+  "name": "VelaBook",
+  "description": "Free salon, spa, and wellness booking and studio management app. Book appointments, classes, daily deals, and salon products, or manage your full studio calendar and clients with zero monthly fees.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

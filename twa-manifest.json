@@ -1,0 +1,63 @@
+{
+  "packageId": "com.velabook.studio",
+  "host": "ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app",
+  "name": "VelaBook — Salon & Studio Booking",
+  "launcherName": "VelaBook",
+  "display": "standalone",
+  "themeColor": "#D93848",
+  "themeColorDark": "#18181B",
+  "navigationColor": "#FAF9F7",
+  "navigationColorDark": "#18181B",
+  "navigationDividerColor": "#E7E5E4",
+  "navigationDividerColorDark": "#27272A",
+  "backgroundColor": "#FAF9F7",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/pwa-512x512.png",
+  "maskableIconUrl": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/pwa-maskable-512x512.png",
+  "monochromeIconUrl": "",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "velabook"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [
+    {
+      "name": "Book Appointment",
+      "shortName": "Book",
+      "url": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/?page=book",
+      "chosenIconUrl": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/pwa-192x192.png"
+    },
+    {
+      "name": "My Appointments",
+      "shortName": "Visits",
+      "url": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/?page=appointments",
+      "chosenIconUrl": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/pwa-192x192.png"
+    },
+    {
+      "name": "Daily Deals",
+      "shortName": "Deals",
+      "url": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/?page=deals",
+      "chosenIconUrl": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/pwa-192x192.png"
+    }
+  ],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://ais-pre-xzrom5ghgfidypecor6lfj-57433620868.us-east1.run.app/",
+  "minSdkVersion": 21,
+  "orientation": "portrait",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "appVersion": "1.0.0"
+}
